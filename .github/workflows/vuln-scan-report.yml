@@ -273,7 +273,12 @@ jobs:
           # sort -V puts the higher version last; if "current" already sorts at the
           # top among {current, latest}, the latest is older or equal -> skip.
           highest=$(printf '%s\n%s\n' "$CURRENT" "$LATEST" | sort -V | tail -1)
-          if [ "$highest" = "$CURRENT" ]; then
+          if printf '%s' "$CURRENT" | grep -qE '^[0-9]+\.[0-9]+$'; then
+            # Floating minor tag (e.g. alpine:3.24) already tracks the newest 3.24.x
+            # on every build; comparing it to a 3.X.Y tag would always report drift.
+            echo "Dockerfile uses floating tag ($CURRENT). Nothing to do."
+            echo "bump=false" >> "$GITHUB_OUTPUT"
+          elif [ "$highest" = "$CURRENT" ]; then
             echo "Already on the latest alpine ($CURRENT). Nothing to do."
             echo "bump=false" >> "$GITHUB_OUTPUT"
           else
