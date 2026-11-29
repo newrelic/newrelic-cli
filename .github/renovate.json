@@ -1,5 +1,6 @@
 {
-  "extends": ["config:recommended"],
+  "extends": ["config:base"],
+  "gomodTidy": true,
   "ignoreDeps": [
     "golang.org/x/crypto",
     "golang.org/x/net",
