@@ -1,12 +1,12 @@
 {
-    "version": "0.117.1",
+    "version": "0.117.2",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/newrelic/newrelic-cli/releases/download/v0.117.1/newrelic-cli_0.117.1_Windows_x86_64.zip",
+            "url": "https://github.com/newrelic/newrelic-cli/releases/download/v0.117.2/newrelic-cli_0.117.2_Windows_x86_64.zip",
             "bin": [
                 "newrelic.exe"
             ],
-            "hash": "d91e109082cf7c1840a3b7839bbb0664ec75efc4fc66c033d4bf60ebb940b91c"
+            "hash": "395901b9fce123dc527aff5d8398232de463f348ccfda1fc67e589158b9219ae"
         }
     },
     "homepage": "https://github.com/newrelic/newrelic-cli",
