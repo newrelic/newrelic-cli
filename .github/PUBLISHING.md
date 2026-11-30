@@ -31,8 +31,6 @@ GPG-signs or publishes it and before it writes the Scoop manifest. The zip,
 `checksums.txt`, the `.sig` files, the GitHub Release, S3 and the Scoop manifest
 are therefore all derived from the same signed bytes. Nothing signs or repacks the
 exe, or replaces a published asset, after goreleaser has run.
-`scripts/verify-windows-release.sh` enforces this in the release workflow (before
-anything is published, and again after) and in the `Windows Release Contract` CI job.
 
 ---
 

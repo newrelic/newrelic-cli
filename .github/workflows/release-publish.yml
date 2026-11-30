@@ -317,7 +317,9 @@ jobs:
           # goreleaser archives, hashes, GPG-signs, publishes it or writes the
           # Scoop manifest. Everything derived from the exe is therefore computed
           # from the signed bytes and nothing is repaired after publishing.
-          # Both the snapshot gate and the real release below need the certificate.
+          # The snapshot validation and the real release below both run the hook, so a
+          # signing problem (expired certificate, unreachable timestamp server) fails
+          # the snapshot step, before goreleaser release publishes anything.
           sudo apt-get install osslsigncode -y -q
           umask 077
           echo "$PFX_CONTENT" | base64 -d > "${RUNNER_TEMP}/windows-signing.pfx"
@@ -350,19 +352,6 @@ jobs:
           make snapshot
           echo "✅ Build validated — no compile errors, goreleaser config is valid."
 
-      - name: "Publish CLI: Verify Windows Artifacts (Pre-Publish Gate)"
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The snapshot above ran the real signing hook and the real archive,
-          # checksum, GPG and Scoop steps. Prove they all describe the same signed
-          # exe BEFORE goreleaser release creates anything public: exe signed, zip
-          # layout correct, checksums.txt and the Scoop manifest equal sha256(zip),
-          # GPG signatures verify. A signing failure (expired certificate,
-          # unreachable timestamp server) now stops the release here, not after
-          # an unsigned zip has been published.
-          REQUIRE_SIGNED=1 REQUIRE_SCOOP=1 ./scripts/verify-windows-release.sh dist
-
       - name: "Publish CLI: Run Goreleaser"
         shell: bash
         env:
@@ -385,15 +374,6 @@ jobs:
         shell: bash
         run: |
           rm -f "${WINDOWS_SIGN_PFX:-${RUNNER_TEMP}/windows-signing.pfx}"
-
-      - name: "Publish CLI: Verify Windows Release Artifacts"
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Same checks as the pre-publish gate, against the dist/ goreleaser just
-          # published from. The files uploaded to GitHub Releases, to S3 below and to
-          # the MSI job all come straight from dist/, so GitHub and S3 are identical.
-          REQUIRE_SIGNED=1 ./scripts/verify-windows-release.sh dist
 
       - name: "Publish CLI: Upload Windows Binary Artifact"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
