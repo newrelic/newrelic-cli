@@ -1,6 +1,7 @@
 package install
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"github.com/newrelic/newrelic-cli/internal/client"
 	"github.com/newrelic/newrelic-cli/internal/config"
 	configAPI "github.com/newrelic/newrelic-cli/internal/config/api"
+	"github.com/newrelic/newrelic-cli/internal/install/connectivity"
+	"github.com/newrelic/newrelic-cli/internal/install/execution"
 	"github.com/newrelic/newrelic-cli/internal/install/types"
 	"github.com/newrelic/newrelic-cli/internal/utils"
 	nrErrors "github.com/newrelic/newrelic-client-go/v2/pkg/errors"
@@ -82,6 +85,12 @@ var Command = &cobra.Command{
 
 		if err := checkNetwork(); err != nil {
 			return types.NewDetailError(types.EventTypes.UnableToConnect, err.Error())
+		}
+
+		if utils.StringInSlice(types.AgentControlRecipeName, extractedRecipeNames) {
+			if err := checkAgentControlConnectivity(cmd.Context()); err != nil {
+				return types.NewDetailError(types.EventTypes.UnableToConnect, err.Error())
+			}
 		}
 
 		detailErr := fetchLicenseKey()
@@ -212,6 +221,18 @@ func checkNetwork() error {
 	}
 
 	return err
+}
+
+// checkAgentControlConnectivity probes the hosts Agent Control needs, through the proxy when there is one.
+func checkAgentControlConnectivity(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	region := configAPI.GetActiveProfileString(config.Region)
+	s := connectivity.SettingsFromEnv(region, execution.DownloadURLFromEnv())
+
+	return connectivity.NewChecker(s, os.Stderr).Run(ctx)
 }
 
 // Attempt to fetch and set a license key through 3 methods:

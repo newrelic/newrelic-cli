@@ -187,6 +187,11 @@ func varFromPrompt(envConfig types.OpenInstallationRecipeInputVariable) (string,
 
 }
 
+// DownloadURLFromEnv returns the download URL recipes use, applying the allow list.
+func DownloadURLFromEnv() string {
+	return varFromEnv()["NEW_RELIC_DOWNLOAD_URL"]
+}
+
 func varFromEnv() types.RecipeVars {
 	vars := make(types.RecipeVars)
 
