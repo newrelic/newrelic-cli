@@ -306,7 +306,29 @@ jobs:
           git config core.fileMode false
           echo "✅ Git identity configured."
 
+      - name: "Publish CLI: Prepare Windows Code Signing"
+        shell: bash
+        env:
+          PFX_CONTENT: ${{ secrets.PFX_BASE64_CONTENT }}
+        run: |
+          set -euo pipefail
+          # The Windows exe is Authenticode-signed INSIDE goreleaser, by the
+          # post-build hook in .goreleaser.yml (scripts/sign-windows.sh), before
+          # goreleaser archives, hashes, GPG-signs, publishes it or writes the
+          # Scoop manifest. Everything derived from the exe is therefore computed
+          # from the signed bytes and nothing is repaired after publishing.
+          # Both the snapshot gate and the real release below need the certificate.
+          sudo apt-get install osslsigncode -y -q
+          umask 077
+          echo "$PFX_CONTENT" | base64 -d > "${RUNNER_TEMP}/windows-signing.pfx"
+          echo "WINDOWS_SIGN_PFX=${RUNNER_TEMP}/windows-signing.pfx" >> "$GITHUB_ENV"
+          # Fail closed: a release must never build an unsigned Windows binary.
+          echo "WINDOWS_SIGN_REQUIRED=1" >> "$GITHUB_ENV"
+          echo "✅ Windows code-signing prepared."
+
       - name: "Publish CLI: Validate Build (Snapshot)"
+        env:
+          WINDOWS_SIGN_PASSWORD: ${{ secrets.PFX_CERT_PASSWORD }}
         run: |
           set -euo pipefail
           # Runs goreleaser with --snapshot --skip=publish --clean.
@@ -328,9 +350,23 @@ jobs:
           make snapshot
           echo "✅ Build validated — no compile errors, goreleaser config is valid."
 
+      - name: "Publish CLI: Verify Windows Artifacts (Pre-Publish Gate)"
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The snapshot above ran the real signing hook and the real archive,
+          # checksum, GPG and Scoop steps. Prove they all describe the same signed
+          # exe BEFORE goreleaser release creates anything public: exe signed, zip
+          # layout correct, checksums.txt and the Scoop manifest equal sha256(zip),
+          # GPG signatures verify. A signing failure (expired certificate,
+          # unreachable timestamp server) now stops the release here, not after
+          # an unsigned zip has been published.
+          REQUIRE_SIGNED=1 REQUIRE_SCOOP=1 ./scripts/verify-windows-release.sh dist
+
       - name: "Publish CLI: Run Goreleaser"
         shell: bash
         env:
+          WINDOWS_SIGN_PASSWORD: ${{ secrets.PFX_CERT_PASSWORD }}
           GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
           DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
@@ -344,250 +380,26 @@ jobs:
           ./scripts/win_metadata_files_remove.sh
           echo "✅ Release published via goreleaser."
 
-      - name: "Publish CLI: Sign Windows Binary"
+      - name: "Publish CLI: Remove Windows Signing Certificate"
+        if: always()
         shell: bash
-        env:
-          PFX_CONTENT: ${{ secrets.PFX_BASE64_CONTENT }}
-          PFX_PASSWORD: ${{ secrets.PFX_CERT_PASSWORD }}
+        run: |
+          rm -f "${WINDOWS_SIGN_PFX:-${RUNNER_TEMP}/windows-signing.pfx}"
+
+      - name: "Publish CLI: Verify Windows Release Artifacts"
+        shell: bash
         run: |
           set -euo pipefail
-          echo "$PFX_CONTENT" | base64 -d > cert.pfx
-          sudo apt-get install osslsigncode -y -q
-          sudo mv dist/newrelic_windows_amd64_v1/newrelic.exe \
-                  dist/newrelic_windows_amd64_v1/newrelic-unsigned.exe
-          osslsigncode sign -pkcs12 cert.pfx -pass "$PFX_PASSWORD" -h sha256 \
-            -t http://timestamp.digicert.com \
-            -in  dist/newrelic_windows_amd64_v1/newrelic-unsigned.exe \
-            -out dist/newrelic_windows_amd64_v1/newrelic.exe
-          rm -f cert.pfx dist/newrelic_windows_amd64_v1/newrelic-unsigned.exe
-          echo "✅ Windows binary signed."
+          # Same checks as the pre-publish gate, against the dist/ goreleaser just
+          # published from. The files uploaded to GitHub Releases, to S3 below and to
+          # the MSI job all come straight from dist/, so GitHub and S3 are identical.
+          REQUIRE_SIGNED=1 ./scripts/verify-windows-release.sh dist
 
       - name: "Publish CLI: Upload Windows Binary Artifact"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: windows-binary
           path: dist/newrelic_windows_amd64_v1/newrelic.exe
-
-      - name: "Publish CLI: Repackage Windows Zip"
-        run: |
-          set -euo pipefail
-          VERSION=$(ls dist/*Windows_x86_64.zip | cut -d_ -f2)
-          rm -f "dist/newrelic-cli_${VERSION}_Windows_x86_64.zip"
-          zip -q "dist/newrelic-cli_${VERSION}_Windows_x86_64.zip" \
-                 dist/newrelic_windows_amd64_v1/newrelic.exe
-          echo "✅ Windows zip re-packaged with signed binary."
-
-      - name: "Publish CLI: Replace Unsigned Windows Zip on GitHub Release"
-        env:
-          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-        run: |
-          set -euo pipefail
-          # goreleaser uploaded the UNSIGNED zip to the GitHub Release in "Run Goreleaser".
-          # After "Sign Windows Binary" + "Repackage Windows Zip", dist/ now contains the
-          # Authenticode-signed zip with a different SHA-256.
-          #
-          # Strategy: upload signed zip under a temp name first, verify it, THEN delete
-          # the unsigned zip, THEN rename the temp — so the release never has zero zips.
-          #
-          # This step only touches the zip asset. The checksums + sig assets are handled
-          # in the next step, which also re-signs checksums.txt on disk so the downstream
-          # "Generate and Sign Checksums" step and S3 upload both get the correct content.
-
-          ZIP=$(ls dist/newrelic-cli_*_Windows_x86_64.zip)
-          ZIP_NAME=$(basename "$ZIP")
-          SIGNED_HASH=$(sha256sum "$ZIP" | awk '{print $1}')
-          TEMP_NAME="${ZIP_NAME}.new-signed"
-
-          echo "Signed zip : ${ZIP_NAME}"
-          echo "Signed hash: ${SIGNED_HASH}"
-
-          RELEASE_ID=$(curl -sf \
-            -H "Authorization: token ${GITHUB_TOKEN}" \
-            "https://api.github.com/repos/newrelic/newrelic-cli/releases/latest" \
-            | jq -r '.id')
-          echo "Release ID: ${RELEASE_ID}"
-
-          ASSETS=$(curl -sf \
-            -H "Authorization: token ${GITHUB_TOKEN}" \
-            "https://api.github.com/repos/newrelic/newrelic-cli/releases/${RELEASE_ID}/assets")
-
-          UNSIGNED_ASSET_ID=$(echo "$ASSETS" | jq -r --arg n "$ZIP_NAME" \
-            '.[] | select(.name == $n) | .id')
-          if [ -z "$UNSIGNED_ASSET_ID" ] || [ "$UNSIGNED_ASSET_ID" = "null" ]; then
-            echo "ERROR: asset ${ZIP_NAME} not found on release ${RELEASE_ID}"
-            exit 1
-          fi
-
-          # Upload signed zip as temp — release now has both, so no gap
-          RAW_URL=$(./scripts/get_latest_release_upload_url.sh)
-          UPLOAD_URL="${RAW_URL%\{*}"
-          HTTP_CODE=$(curl -s -o /tmp/zip-temp.json -w "%{http_code}" \
-            -X POST \
-            -H "Authorization: token ${GITHUB_TOKEN}" \
-            -H "Content-Type: application/octet-stream" \
-            "${UPLOAD_URL}?name=${TEMP_NAME}" \
-            --data-binary @"${ZIP}")
-          if [ "$HTTP_CODE" != "201" ]; then
-            echo "ERROR: temp upload failed (HTTP ${HTTP_CODE}):"
-            cat /tmp/zip-temp.json
-            exit 1
-          fi
-          TEMP_ASSET_ID=$(jq -r '.id' /tmp/zip-temp.json)
-          echo "Temp asset uploaded id=${TEMP_ASSET_ID} — both zip assets present"
-
-          # Delete the unsigned zip
-          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
-            -X DELETE \
-            -H "Authorization: token ${GITHUB_TOKEN}" \
-            "https://api.github.com/repos/newrelic/newrelic-cli/releases/assets/${UNSIGNED_ASSET_ID}")
-          if [ "$HTTP_CODE" != "204" ]; then
-            echo "ERROR: DELETE unsigned zip failed (HTTP ${HTTP_CODE})"
-            echo "Temp ${TEMP_NAME} (id=${TEMP_ASSET_ID}) still present — release intact"
-            exit 1
-          fi
-          echo "Unsigned zip deleted id=${UNSIGNED_ASSET_ID}"
-
-          # Rename temp to canonical name
-          HTTP_CODE=$(curl -s -o /tmp/rename.json -w "%{http_code}" \
-            -X PATCH \
-            -H "Authorization: token ${GITHUB_TOKEN}" \
-            -H "Content-Type: application/json" \
-            "https://api.github.com/repos/newrelic/newrelic-cli/releases/assets/${TEMP_ASSET_ID}" \
-            -d '{"name":"'"${ZIP_NAME}"'"}')
-          if [ "$HTTP_CODE" != "200" ]; then
-            echo "ERROR: rename failed (HTTP ${HTTP_CODE}):"
-            cat /tmp/rename.json
-            echo "Signed zip present as ${TEMP_NAME} (id=${TEMP_ASSET_ID}) — manual rename needed"
-            exit 1
-          fi
-          echo "Signed zip live as ${ZIP_NAME} on GitHub Release"
-
-          # Write the signed hash to a temp file for the next step to consume
-          echo "${SIGNED_HASH}" > /tmp/windows_zip_signed_hash.txt
-
-      - name: "Publish CLI: Patch Checksums, Re-sign, Replace on GitHub Release"
-        env:
-          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-        run: |
-          set -euo pipefail
-          # The goreleaser-produced checksums.txt and its .sig both cover the UNSIGNED
-          # zip hash. Now that the signed zip is on the GitHub Release (previous step),
-          # we must:
-          #   1. Patch checksums.txt on disk: replace unsigned hash with signed hash
-          #   2. Re-sign the patched checksums.txt with GPG → new .sig covers signed hash
-          #   3. Replace newrelic-cli_*_checksums.txt on GitHub Release (temp→delete→rename)
-          #   4. Replace newrelic-cli_*_checksums.txt.sig on GitHub Release (temp→delete→rename)
-          #
-          # WHY THE .SIG MUST ALSO BE REPLACED:
-          #   install.sh (Linux/macOS) and install.ps1 (Windows) both download
-          #   newrelic-cli_*_checksums.txt and newrelic-cli_*_checksums.txt.sig from S3
-          #   and run GPG verification. If .sig covers the old unsigned hash but checksums.txt
-          #   now has the signed hash, GPG verification will fail for every user.
-          #   S3 gets its copy via --include "newrelic-cli_*.sig" from dist/ in the
-          #   downstream "Upload Release Artifacts to S3" step — so we must overwrite
-          #   the goreleaser .sig in dist/ here, before that step runs.
-          #
-          # After this step, dist/ contains:
-          #   newrelic-cli_*_checksums.txt      — patched (signed hash)
-          #   newrelic-cli_*_checksums.txt.sig  — re-signed over the patched file
-          # The downstream "Generate and Sign Checksums" step copies the patched file
-          # to checksums_sha256.txt and GPG-signs it again (that's the file uploaded
-          # to GitHub Release as checksums_sha256.txt + .sig — a second, consistent copy).
-
-          SIGNED_HASH=$(cat /tmp/windows_zip_signed_hash.txt)
-          CHECKSUM_FILE=$(find dist -name "newrelic-cli_*_checksums.txt")
-          if [ -z "$CHECKSUM_FILE" ]; then
-            echo "ERROR: checksums.txt not found in dist/"
-            exit 1
-          fi
-          ZIP_NAME=$(ls dist/newrelic-cli_*_Windows_x86_64.zip | xargs basename)
-          SIG_FILE="${CHECKSUM_FILE}.sig"
-
-          # 1. Patch checksums.txt — verify line exists before and correct hash after
-          if ! grep -qF "  ${ZIP_NAME}" "$CHECKSUM_FILE"; then
-            echo "ERROR: ${ZIP_NAME} not found in ${CHECKSUM_FILE}"
-            exit 1
-          fi
-          sed -i "s|.*  ${ZIP_NAME}|${SIGNED_HASH}  ${ZIP_NAME}|" "$CHECKSUM_FILE"
-          PATCHED=$(grep -F "  ${ZIP_NAME}" "$CHECKSUM_FILE")
-          if [ "$(echo "$PATCHED" | awk '{print $1}')" != "$SIGNED_HASH" ]; then
-            echo "ERROR: patch verification failed — got: ${PATCHED}"
-            exit 1
-          fi
-          echo "checksums.txt patched: ${PATCHED}"
-
-          # 2. Re-sign the patched checksums.txt; overwrite goreleaser's .sig in dist/
-          gpg --batch --yes -u "4F9A9B5B96EC30B9" \
-            --output "${SIG_FILE}" \
-            --detach-sign "${CHECKSUM_FILE}"
-          echo "checksums.txt re-signed: ${SIG_FILE}"
-
-          # 3+4. Replace both assets on GitHub Release using temp→delete→rename
-          RELEASE_ID=$(curl -sf \
-            -H "Authorization: token ${GITHUB_TOKEN}" \
-            "https://api.github.com/repos/newrelic/newrelic-cli/releases/latest" \
-            | jq -r '.id')
-          ASSETS=$(curl -sf \
-            -H "Authorization: token ${GITHUB_TOKEN}" \
-            "https://api.github.com/repos/newrelic/newrelic-cli/releases/${RELEASE_ID}/assets")
-          RAW_URL=$(./scripts/get_latest_release_upload_url.sh)
-          UPLOAD_URL="${RAW_URL%\{*}"
-
-          replace_asset() {
-            local FILE="$1"
-            local ASSET_NAME=$(basename "$FILE")
-            local TEMP_ASSET_NAME="${ASSET_NAME}.new-signed"
-
-            OLD_ID=$(echo "$ASSETS" | jq -r --arg n "$ASSET_NAME" '.[] | select(.name == $n) | .id')
-            if [ -z "$OLD_ID" ] || [ "$OLD_ID" = "null" ]; then
-              echo "ERROR: asset ${ASSET_NAME} not found on release ${RELEASE_ID}"
-              exit 1
-            fi
-
-            # Upload temp
-            HTTP_CODE=$(curl -s -o /tmp/replace-temp.json -w "%{http_code}" \
-              -X POST \
-              -H "Authorization: token ${GITHUB_TOKEN}" \
-              -H "Content-Type: application/octet-stream" \
-              "${UPLOAD_URL}?name=${TEMP_ASSET_NAME}" \
-              --data-binary @"${FILE}")
-            if [ "$HTTP_CODE" != "201" ]; then
-              echo "ERROR: temp upload of ${ASSET_NAME} failed (HTTP ${HTTP_CODE}):"
-              cat /tmp/replace-temp.json
-              exit 1
-            fi
-            NEW_ID=$(jq -r '.id' /tmp/replace-temp.json)
-            echo "Temp uploaded ${ASSET_NAME} id=${NEW_ID}"
-
-            # Delete old
-            HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
-              -X DELETE \
-              -H "Authorization: token ${GITHUB_TOKEN}" \
-              "https://api.github.com/repos/newrelic/newrelic-cli/releases/assets/${OLD_ID}")
-            if [ "$HTTP_CODE" != "204" ]; then
-              echo "ERROR: DELETE ${ASSET_NAME} failed (HTTP ${HTTP_CODE})"
-              echo "Temp ${TEMP_ASSET_NAME} (id=${NEW_ID}) still present"
-              exit 1
-            fi
-
-            # Rename temp to canonical name
-            HTTP_CODE=$(curl -s -o /tmp/replace-rename.json -w "%{http_code}" \
-              -X PATCH \
-              -H "Authorization: token ${GITHUB_TOKEN}" \
-              -H "Content-Type: application/json" \
-              "https://api.github.com/repos/newrelic/newrelic-cli/releases/assets/${NEW_ID}" \
-              -d '{"name":"'"${ASSET_NAME}"'"}')
-            if [ "$HTTP_CODE" != "200" ]; then
-              echo "ERROR: rename ${ASSET_NAME} failed (HTTP ${HTTP_CODE}):"
-              cat /tmp/replace-rename.json
-              echo "Asset present as ${TEMP_ASSET_NAME} (id=${NEW_ID}) — manual rename needed"
-              exit 1
-            fi
-            echo "Replaced ${ASSET_NAME} on GitHub Release"
-          }
-
-          replace_asset "$CHECKSUM_FILE"
-          replace_asset "$SIG_FILE"
 
       - name: "Publish CLI: Get Latest Tag"
         id: get-latest-tag

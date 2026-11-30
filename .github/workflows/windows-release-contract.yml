@@ -1,0 +1,115 @@
+name: Windows Release Contract
+
+# Regression guard for the Windows release artifacts.
+#
+# The Windows exe is Authenticode-signed by a goreleaser post-build hook
+# (scripts/sign-windows.sh). goreleaser then derives the zip, checksums.txt, the
+# GPG .sig files, the GitHub Release and the Scoop manifest from the signed
+# exe. If anything ever signs or repacks the exe AFTER goreleaser has hashed it,
+# those artifacts disagree with each other (Scoop "Hash check failed", a .sig that
+# does not verify, a zip with a nested dist/ path, GitHub and S3 copies that differ).
+#
+# This job runs a real `goreleaser release --snapshot` with a throwaway
+# self-signed certificate and asserts the contract with
+# scripts/verify-windows-release.sh. It does not use any repository secret.
+
+on:
+  pull_request:
+    paths:
+      - '.goreleaser.yml'
+      - 'scripts/sign-windows.sh'
+      - 'scripts/verify-windows-release.sh'
+      - 'build/release.mk'
+      - 'tools/tools.go'
+      - 'tools/go.mod'
+      - '.github/workflows/windows-release-contract.yml'
+      - '.github/workflows/release-publish.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.goreleaser.yml'
+      - 'scripts/sign-windows.sh'
+      - 'scripts/verify-windows-release.sh'
+      - '.github/workflows/windows-release-contract.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-release-contract:
+    name: Verify signed Windows artifacts are consistent
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: 1.26.x
+
+      - name: Add GOBIN to PATH
+        run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+        shell: bash
+
+      - name: Checkout code
+        uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3
+        with:
+          fetch-depth: 0
+
+      - name: Install release tooling (goreleaser v2 + friends)
+        shell: bash
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          sudo apt-get install -y -q osslsigncode jq unzip
+          make tools
+
+      - name: Create a throwaway code-signing certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -keyout "${RUNNER_TEMP}/ci-key.pem" -out "${RUNNER_TEMP}/ci-cert.pem" \
+            -subj "/CN=newrelic-cli-ci-contract" \
+            -addext "extendedKeyUsage=codeSigning" \
+            -addext "keyUsage=digitalSignature"
+          openssl pkcs12 -export -inkey "${RUNNER_TEMP}/ci-key.pem" -in "${RUNNER_TEMP}/ci-cert.pem" \
+            -out "${RUNNER_TEMP}/ci-sign.pfx" -passout pass:ci-contract
+          echo "WINDOWS_SIGN_PFX=${RUNNER_TEMP}/ci-sign.pfx" >> "$GITHUB_ENV"
+
+      - name: Produce a release snapshot through the real signing hook
+        shell: bash
+        env:
+          GOTOOLCHAIN: auto
+          WINDOWS_SIGN_PASSWORD: ci-contract
+          WINDOWS_SIGN_REQUIRED: "1"
+          # No network dependency on a public timestamp server in CI.
+          WINDOWS_SIGN_TIMESTAMP_URL: none
+        run: |
+          # GPG signing, docker and publishing are skipped (no secrets here);
+          # archives, checksums and the Scoop manifest still run.
+          goreleaser release --snapshot --clean --skip=publish,announce,sign,docker
+
+      - name: Assert the Windows artifacts are consistent
+        shell: bash
+        run: |
+          REQUIRE_SIGNED=1 REQUIRE_SCOOP=1 ./scripts/verify-windows-release.sh dist
+
+      - name: Prove the check fails on the old post-hoc repack (negative test)
+        shell: bash
+        run: |
+          set -uo pipefail
+          # Rebuild the zip the way the removed "Repackage Windows Zip" step did
+          # (exe stored under a nested dist/ path, docs dropped) and make sure the
+          # contract rejects it. Guards the guard.
+          zip_path=$(ls dist/newrelic-cli_*_Windows_x86_64.zip)
+          cp "${zip_path}" "${RUNNER_TEMP}/good.zip"
+          rm -f "${zip_path}"
+          zip -q "${zip_path}" dist/newrelic_windows_amd64_v1/newrelic.exe
+          if REQUIRE_SIGNED=1 REQUIRE_SCOOP=1 ./scripts/verify-windows-release.sh dist >"${RUNNER_TEMP}/neg.log" 2>&1; then
+            cat "${RUNNER_TEMP}/neg.log"
+            echo "::error::verify-windows-release.sh accepted a nested, repacked zip"
+            exit 1
+          fi
+          grep -E 'FAIL' "${RUNNER_TEMP}/neg.log"
+          echo "negative test OK: the repacked zip was rejected"
