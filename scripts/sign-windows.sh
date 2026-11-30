@@ -54,8 +54,11 @@ if [ "${TS_URL}" != "none" ]; then
 fi
 
 SIGNED="${BIN}.signed"
-SIGDER="$(mktemp)"
-trap 'rm -f "${SIGNED}" "${SIGDER}"' EXIT
+# osslsigncode refuses to overwrite an existing output file, so hand it a path
+# inside a fresh directory rather than a pre-created mktemp file.
+WORKDIR="$(mktemp -d)"
+SIGDER="${WORKDIR}/signature.der"
+trap 'rm -rf "${SIGNED}" "${WORKDIR}"' EXIT
 
 # The timestamp server is a network dependency; retry transient failures but
 # never fall back to an unsigned or untimestamped binary.
