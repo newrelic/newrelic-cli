@@ -20,6 +20,10 @@ export NEW_RELIC_ACCOUNT_ID="your-account-id"
   - `--since` — how far back to look (default `7 days ago`)
 - **`newrelic aimonitoring dataset search`** — list the AI Monitoring datasets you have access to
   - `--name` — only show datasets whose name contains this value (case-insensitive)
+- **`newrelic aimonitoring dataset create-csv`** — create a dataset in the current account from a CSV file
+  - `--name`, `--mode` (`TEXT` or `SINGLE_TURN`), `--file`, `--input-cols` — the dataset name, record mode, CSV file and the columns that make up each record's input (exactly one for `TEXT`; all required)
+  - `--expected-col`, `--context-col` — the columns holding each record's expected output and context
+  - `--description` — a description of the dataset's purpose
 - **`newrelic aimonitoring dataset delete`** — permanently delete a dataset and all of its versions
   - `--id` — the dataset to delete (required)
   - `--yes` — skip the confirmation prompt
@@ -89,6 +93,36 @@ newrelic aimonitoring dataset search --name "My Dataset"
     "tags": [{ "key": "env", "values": ["prod"] }]
   }
 ]
+```
+
+### `aimonitoring dataset create-csv` - Create a dataset from a CSV file
+
+Creates a dataset scoped to the current account (`NEW_RELIC_ACCOUNT_ID` / `--accountId`). `--file` must have a header row; each following row becomes one record. Every column named by the `--input-cols`, `--expected-col` and `--context-col` arguments must appear in the header.
+
+**Flags:** `--name`, `--mode`, `--file`, `--input-cols` (required), `--expected-col`, `--context-col`, `--description` (optional).
+
+`--mode TEXT` takes exactly one input column; `--mode SINGLE_TURN` takes one or more, comma-separated. Column names must match the header exactly, so quote names that contain spaces. For example, given this `support.csv`:
+
+```csv
+user question,product,answer,docs
+How do I find slow transactions?,APM,Open the Transactions page and sort by time,https://docs.newrelic.com/docs/apm
+How do I search logs?,Logs,Use the Logs UI query bar,https://docs.newrelic.com/docs/logs
+```
+
+import it with two input columns:
+
+```bash
+newrelic aimonitoring dataset create-csv --name "Support Questions" --mode SINGLE_TURN --file support.csv \
+  --input-cols "user question,product" --expected-col answer --context-col docs
+```
+
+**Response:**
+
+```json
+{
+  "datasetId": "MTIzfEFJTXxEQVRBU0VUfDE",
+  "versionId": "MTIzfEFJTXxEQVRBU0VUX1ZFUlNJT058MQ"
+}
 ```
 
 ### `aimonitoring dataset-version list` - List the versions of a dataset
@@ -212,6 +246,7 @@ internal/aimonitoring/
 ├── command_events.go                # events command
 ├── command_application.go           # application search command
 ├── command_dataset_search.go        # dataset search command
+├── command_dataset_create_csv.go    # dataset create-csv command
 ├── command_dataset_delete.go        # dataset delete command
 ├── command_dataset_delete_version.go # dataset delete-version command
 ├── command_dataset_records.go       # dataset records command
@@ -222,6 +257,7 @@ internal/aimonitoring/
 ├── command_events_test.go
 ├── command_application_test.go
 ├── command_dataset_search_test.go
+├── command_dataset_create_csv_test.go
 ├── command_dataset_delete_test.go
 ├── command_dataset_delete_version_test.go
 ├── command_dataset_records_test.go
