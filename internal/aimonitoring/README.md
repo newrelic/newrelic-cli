@@ -20,6 +20,10 @@ export NEW_RELIC_ACCOUNT_ID="your-account-id"
   - `--since` — how far back to look (default `7 days ago`)
 - **`newrelic aimonitoring dataset search`** — list the AI Monitoring datasets you have access to
   - `--name` — only show datasets whose name contains this value (case-insensitive)
+- **`newrelic aimonitoring dataset create-csv`** — create a dataset in the current account from a CSV file
+  - `--name`, `--mode` (`TEXT` or `SINGLE_TURN`), `--file`, `--input-cols` — the dataset name, record mode, CSV file and the columns that make up each record's input (all required)
+  - `--expected-col`, `--context-col` — the columns holding each record's expected output and context
+  - `--description` — a description of the dataset's purpose
 - **`newrelic aimonitoring dataset delete`** — permanently delete a dataset and all of its versions
   - `--id` — the dataset to delete (required)
   - `--yes` — skip the confirmation prompt
@@ -85,6 +89,30 @@ newrelic aimonitoring dataset search --name "My Dataset"
     "tags": [{ "key": "env", "values": ["prod"] }]
   }
 ]
+```
+
+### `aimonitoring dataset create-csv` - Create a dataset from a CSV file
+
+Creates a dataset scoped to the current account (`NEW_RELIC_ACCOUNT_ID` / `--accountId`). `--file` must have a header row; each following row becomes one record. Every column named in `--input-cols`, `--expected-col` and `--context-col` must appear in the header, so typos fail before anything is sent.
+
+**Flags:** `--name`, `--mode`, `--file`, `--input-cols` (required), `--expected-col`, `--context-col`, `--description` (optional).
+
+```csv
+question,answer
+What is New Relic?,An observability platform
+```
+
+```bash
+newrelic aimonitoring dataset create-csv --name "My Dataset" --mode TEXT --file data.csv --input-cols question --expected-col answer
+```
+
+**Response:**
+
+```json
+{
+  "datasetId": "MTIzfEFJTXxEQVRBU0VUfDE",
+  "versionId": "MTIzfEFJTXxEQVRBU0VUX1ZFUlNJT058MQ"
+}
 ```
 
 ### `aimonitoring dataset-version list` - List the versions of a dataset
@@ -182,6 +210,7 @@ internal/aimonitoring/
 ├── command_events.go                # events command
 ├── command_application.go           # application search command
 ├── command_dataset_search.go        # dataset search command
+├── command_dataset_create_csv.go    # dataset create-csv command
 ├── command_dataset_delete.go        # dataset delete command
 ├── command_dataset_delete_version.go # dataset delete-version command
 ├── helpers.go                       # shared helpers (confirmation prompt)
@@ -191,6 +220,7 @@ internal/aimonitoring/
 ├── command_events_test.go
 ├── command_application_test.go
 ├── command_dataset_search_test.go
+├── command_dataset_create_csv_test.go
 ├── command_dataset_delete_test.go
 ├── command_dataset_delete_version_test.go
 └── command_dataset_version_list_test.go
