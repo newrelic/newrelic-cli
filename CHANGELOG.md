@@ -1,5 +1,10 @@
+<a name="v0.117.3"></a>
+## [v0.117.3] - 2026-11-30
+### Bug Fixes
+- **security:** bump Go to 1.26.11 and otel to 1.47.0 ([#1965](https://github.com/newrelic/newrelic-cli/issues/1965))
+
 <a name="v0.117.2"></a>
-## [v0.117.2] - 2026-11-25
+## [v0.117.2] - 2026-11-29
 <a name="v0.117.1"></a>
 ## [v0.117.1] - 2026-11-24
 <a name="v0.117.0"></a>
@@ -3015,7 +3020,8 @@
 - **profile:** Add listing of profiles to command
 - **profile:** Enable reading of profiles and use Region/APIKey from default profile
 
-[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.2...HEAD
+[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.3...HEAD
+[v0.117.3]: https://github.com/newrelic/newrelic-cli/compare/v0.117.2...v0.117.3
 [v0.117.2]: https://github.com/newrelic/newrelic-cli/compare/v0.117.1...v0.117.2
 [v0.117.1]: https://github.com/newrelic/newrelic-cli/compare/v0.117.0...v0.117.1
 [v0.117.0]: https://github.com/newrelic/newrelic-cli/compare/v0.116.4...v0.117.0
