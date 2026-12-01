@@ -25,6 +25,7 @@ on:
       - 'build/tools.mk'
       - 'scripts/install.sh'
       - 'scripts/install.ps1'
+      - 'scripts/sign-windows.sh'
       - 'tools/tools.go'
       - 'tools/go.mod'
       - '.github/workflows/release-name-check.yml'
@@ -36,6 +37,7 @@ on:
       - 'build/tools.mk'
       - 'scripts/install.sh'
       - 'scripts/install.ps1'
+      - 'scripts/sign-windows.sh'
       - 'tools/tools.go'
       - 'tools/go.mod'
       - '.github/workflows/release-name-check.yml'
@@ -98,8 +100,8 @@ jobs:
           #   Darwin_x86_64.tar.gz / Darwin_arm64.tar.gz
           #     -> scripts/install.sh (RELEASE_URL at line 90)
           #   Windows_x86_64.zip
-          #     -> release.yml `Re-do Windows_x86_64.zip` step (line 169:
-          #        ls dist/*Windows_x86_64.zip); scoops manifest url_template
+          #     -> goreleaser archive (zip for windows) and the scoops manifest
+          #        url_template
           #   Linux_{x86_64,arm64,arm}.{deb,rpm}
           #     -> apt / yum / package-manager users
           #   *_checksums.txt
@@ -159,11 +161,11 @@ jobs:
         run: |
           set -euo pipefail
 
-          # release.yml (signing + Re-do zip) and the e2e workflows expect
-          # specific goreleaser build-output subdirectories. In goreleaser v2
+          # release-publish.yml (signing hook, windows-binary artifact upload) and the
+          # e2e workflows expect specific goreleaser build-output subdirectories. In goreleaser v2
           # the arm64 variant suffix (v8.0) is included; amd64 keeps _v1.
-          # Anything that renames these silently breaks release.yml line 155
-          # (windows exe signing) and the e2e "Add newrelic cli path" step.
+          # Anything that renames these silently breaks the windows-binary artifact
+          # upload in release-publish.yml and the e2e "Add newrelic cli path" step.
           required_dirs=(
             "dist/newrelic_linux_amd64_v1"
             "dist/newrelic_windows_amd64_v1"

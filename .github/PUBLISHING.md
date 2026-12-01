@@ -13,7 +13,7 @@ artifact, its integrity, and its publish path.
 | `newrelic-linux-amd64.tar.gz` and other Linux tarballs | S3 (`nr-downloads-main/install/newrelic-cli/`), GitHub Releases |
 | `newrelic-darwin-amd64.tar.gz` and other macOS tarballs | S3, GitHub Releases, Homebrew (`newrelic/newrelic-cli`) |
 | `NewRelicCLIInstaller.msi` (Windows installer) | S3, GitHub Releases, Chocolatey (`newrelic-cli`) |
-| `newrelic-cli_<version>_Windows_x86_64.zip` (Authenticode-signed `newrelic.exe` at the zip root, plus LICENSE and README.md) | S3, GitHub Releases, Scoop (`newrelic-cli.json` in this repository) |
+| `newrelic-cli_<version>_Windows_x86_64.zip` (contains the Authenticode-signed `newrelic.exe`) | S3, GitHub Releases, Scoop (`newrelic-cli.json` in this repository) |
 | `newrelic-cli_linux_amd64.deb` and other DEB packages | S3, GitHub Releases |
 | `newrelic-cli_linux_amd64.rpm` and other RPM packages | S3, GitHub Releases |
 | Docker image `newrelic/newrelic-cli` | Docker Hub |
@@ -23,14 +23,10 @@ artifact, its integrity, and its publish path.
 | `checksums.txt.sig` (GPG signature, key `4F9A9B5B96EC30B9`) | S3, GitHub Releases |
 | `NewRelicCLIInstaller.msi.sha256` | S3, GitHub Releases |
 
-### Windows signing
-
-`newrelic.exe` is Authenticode-signed inside goreleaser by the post-build hook in
-`.goreleaser.yml` (`scripts/sign-windows.sh`), before goreleaser archives, hashes,
-GPG-signs or publishes it and before it writes the Scoop manifest. The zip,
-`checksums.txt`, the `.sig` files, the GitHub Release, S3 and the Scoop manifest
-are therefore all derived from the same signed bytes. Nothing signs or repacks the
-exe, or replaces a published asset, after goreleaser has run.
+`newrelic.exe` is Authenticode-signed inside goreleaser (`scripts/sign-windows.sh`, a post-build hook),
+before goreleaser creates the zip, `checksums.txt` and the `.sig` files, publishes the release and writes
+the Scoop manifest. All of them therefore describe the signed exe; the exe and the zip are not signed,
+repacked or replaced after goreleaser has run.
 
 ---
 

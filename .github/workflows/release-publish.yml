@@ -306,31 +306,7 @@ jobs:
           git config core.fileMode false
           echo "✅ Git identity configured."
 
-      - name: "Publish CLI: Prepare Windows Code Signing"
-        shell: bash
-        env:
-          PFX_CONTENT: ${{ secrets.PFX_BASE64_CONTENT }}
-        run: |
-          set -euo pipefail
-          # The Windows exe is Authenticode-signed INSIDE goreleaser, by the
-          # post-build hook in .goreleaser.yml (scripts/sign-windows.sh), before
-          # goreleaser archives, hashes, GPG-signs, publishes it or writes the
-          # Scoop manifest. Everything derived from the exe is therefore computed
-          # from the signed bytes and nothing is repaired after publishing.
-          # The snapshot validation and the real release below both run the hook, so a
-          # signing problem (expired certificate, unreachable timestamp server) fails
-          # the snapshot step, before goreleaser release publishes anything.
-          sudo apt-get install osslsigncode -y -q
-          umask 077
-          echo "$PFX_CONTENT" | base64 -d > "${RUNNER_TEMP}/windows-signing.pfx"
-          echo "WINDOWS_SIGN_PFX=${RUNNER_TEMP}/windows-signing.pfx" >> "$GITHUB_ENV"
-          # Fail closed: a release must never build an unsigned Windows binary.
-          echo "WINDOWS_SIGN_REQUIRED=1" >> "$GITHUB_ENV"
-          echo "✅ Windows code-signing prepared."
-
       - name: "Publish CLI: Validate Build (Snapshot)"
-        env:
-          WINDOWS_SIGN_PASSWORD: ${{ secrets.PFX_CERT_PASSWORD }}
         run: |
           set -euo pipefail
           # Runs goreleaser with --snapshot --skip=publish --clean.
@@ -352,10 +328,28 @@ jobs:
           make snapshot
           echo "✅ Build validated — no compile errors, goreleaser config is valid."
 
+      - name: "Publish CLI: Prepare Windows Code Signing"
+        shell: bash
+        env:
+          PFX_CONTENT: ${{ secrets.PFX_BASE64_CONTENT }}
+        run: |
+          set -euo pipefail
+          # newrelic.exe is Authenticode-signed inside goreleaser (post-build hook in
+          # .goreleaser.yml -> scripts/sign-windows.sh), before the zip is created,
+          # hashed, GPG-signed and published, so everything derived from it is
+          # computed from the signed bytes. This step only provides the tool and the
+          # certificate; the certificate is removed again after goreleaser.
+          sudo apt-get install osslsigncode -y -q
+          umask 077
+          echo "$PFX_CONTENT" | base64 -d > "${{ runner.temp }}/windows-signing.pfx"
+          echo "✅ Windows code-signing prepared."
+
       - name: "Publish CLI: Run Goreleaser"
         shell: bash
         env:
+          WINDOWS_SIGN_PFX: ${{ runner.temp }}/windows-signing.pfx
           WINDOWS_SIGN_PASSWORD: ${{ secrets.PFX_CERT_PASSWORD }}
+          WINDOWS_SIGN_REQUIRED: "1"
           GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
           DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
@@ -372,8 +366,7 @@ jobs:
       - name: "Publish CLI: Remove Windows Signing Certificate"
         if: always()
         shell: bash
-        run: |
-          rm -f "${WINDOWS_SIGN_PFX:-${RUNNER_TEMP}/windows-signing.pfx}"
+        run: rm -f "${{ runner.temp }}/windows-signing.pfx"
 
       - name: "Publish CLI: Upload Windows Binary Artifact"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
