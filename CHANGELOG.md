@@ -1,5 +1,10 @@
+<a name="v0.117.4"></a>
+## [v0.117.4] - 2026-12-02
+### Bug Fixes
+- **release:** sign the Windows exe inside goreleaser so the zip, checksums, .sig and Scoop manifest all describe the signed binary ([#1968](https://github.com/newrelic/newrelic-cli/issues/1968))
+
 <a name="v0.117.3"></a>
-## [v0.117.3] - 2026-11-30
+## [v0.117.3] - 2026-12-01
 ### Bug Fixes
 - **security:** bump Go to 1.26.11 and otel to 1.47.0 ([#1965](https://github.com/newrelic/newrelic-cli/issues/1965))
 
@@ -3020,7 +3025,8 @@
 - **profile:** Add listing of profiles to command
 - **profile:** Enable reading of profiles and use Region/APIKey from default profile
 
-[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.3...HEAD
+[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.4...HEAD
+[v0.117.4]: https://github.com/newrelic/newrelic-cli/compare/v0.117.3...v0.117.4
 [v0.117.3]: https://github.com/newrelic/newrelic-cli/compare/v0.117.2...v0.117.3
 [v0.117.2]: https://github.com/newrelic/newrelic-cli/compare/v0.117.1...v0.117.2
 [v0.117.1]: https://github.com/newrelic/newrelic-cli/compare/v0.117.0...v0.117.1
