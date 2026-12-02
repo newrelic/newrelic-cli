@@ -13,7 +13,7 @@ artifact, its integrity, and its publish path.
 | `newrelic-linux-amd64.tar.gz` and other Linux tarballs | S3 (`nr-downloads-main/install/newrelic-cli/`), GitHub Releases |
 | `newrelic-darwin-amd64.tar.gz` and other macOS tarballs | S3, GitHub Releases, Homebrew (`newrelic/newrelic-cli`) |
 | `NewRelicCLIInstaller.msi` (Windows installer) | S3, GitHub Releases, Chocolatey (`newrelic-cli`) |
-| `newrelic_windows_amd64.zip` and other Windows zips | S3, GitHub Releases |
+| `newrelic-cli_<version>_Windows_x86_64.zip` (contains the Authenticode-signed `newrelic.exe`) | S3, GitHub Releases, Scoop (`newrelic-cli.json` in this repository) |
 | `newrelic-cli_linux_amd64.deb` and other DEB packages | S3, GitHub Releases |
 | `newrelic-cli_linux_amd64.rpm` and other RPM packages | S3, GitHub Releases |
 | Docker image `newrelic/newrelic-cli` | Docker Hub |
@@ -22,6 +22,11 @@ artifact, its integrity, and its publish path.
 | `checksums.txt` | S3, GitHub Releases |
 | `checksums.txt.sig` (GPG signature, key `4F9A9B5B96EC30B9`) | S3, GitHub Releases |
 | `NewRelicCLIInstaller.msi.sha256` | S3, GitHub Releases |
+
+`newrelic.exe` is Authenticode-signed inside goreleaser (`scripts/sign-windows.sh`, a post-build hook),
+before goreleaser creates the zip, `checksums.txt` and the `.sig` files, publishes the release and writes
+the Scoop manifest. All of them therefore describe the signed exe; the exe and the zip are not signed,
+repacked or replaced after goreleaser has run.
 
 ---
 

@@ -38,6 +38,15 @@ builds:
       - -s -w -X main.version={{.Version}} -X main.appName={{.Binary}}
         -X github.com/newrelic/newrelic-cli/internal/cli.version={{.Version}}
 
+    # Authenticode-sign newrelic.exe right after it is built, so the zip,
+    # checksums, .sig files, GitHub Release, Scoop manifest and S3 are all
+    # derived from the signed bytes. Do not sign or repack after goreleaser
+    # has run: that leaves every one of those describing an unsigned exe.
+    hooks:
+      post:
+        - cmd: ./scripts/sign-windows.sh "{{ .Path }}" "{{ .Target }}"
+          output: true
+
 release:
   name_template: "{{.ProjectName}} v{{.Version}}"
   extra_files:
