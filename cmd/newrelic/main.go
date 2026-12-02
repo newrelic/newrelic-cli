@@ -35,6 +35,7 @@ import (
 	"github.com/newrelic/newrelic-cli/internal/synthetics"
 	"github.com/newrelic/newrelic-cli/internal/usermanagement"
 	"github.com/newrelic/newrelic-cli/internal/utils"
+	"github.com/newrelic/newrelic-cli/internal/workflowautomation"
 	"github.com/newrelic/newrelic-cli/internal/workload"
 )
 
@@ -68,6 +69,7 @@ func init() {
 	Command.AddCommand(usermanagement.Command)
 	Command.AddCommand(utils.Command)
 	Command.AddCommand(workload.Command)
+	Command.AddCommand(workflowautomation.Command)
 
 	CheckPrereleaseMode(Command)
 
