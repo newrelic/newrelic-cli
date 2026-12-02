@@ -16,6 +16,7 @@ import (
 	"github.com/newrelic/newrelic-cli/internal/apm"
 	"github.com/newrelic/newrelic-cli/internal/changeTracking"
 	"github.com/newrelic/newrelic-cli/internal/cli"
+	"github.com/newrelic/newrelic-cli/internal/cloud"
 	"github.com/newrelic/newrelic-cli/internal/config"
 	configAPI "github.com/newrelic/newrelic-cli/internal/config/api"
 	configCmd "github.com/newrelic/newrelic-cli/internal/config/command"
@@ -68,6 +69,7 @@ func init() {
 	Command.AddCommand(usermanagement.Command)
 	Command.AddCommand(utils.Command)
 	Command.AddCommand(workload.Command)
+	Command.AddCommand(cloud.Command)
 
 	CheckPrereleaseMode(Command)
 
