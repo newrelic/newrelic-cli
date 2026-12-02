@@ -19,6 +19,7 @@ import (
 	"github.com/newrelic/newrelic-cli/internal/config"
 	configAPI "github.com/newrelic/newrelic-cli/internal/config/api"
 	configCmd "github.com/newrelic/newrelic-cli/internal/config/command"
+	"github.com/newrelic/newrelic-cli/internal/dashboard"
 	"github.com/newrelic/newrelic-cli/internal/decode"
 	diagnose "github.com/newrelic/newrelic-cli/internal/diagnose"
 	"github.com/newrelic/newrelic-cli/internal/edge"
@@ -68,6 +69,7 @@ func init() {
 	Command.AddCommand(usermanagement.Command)
 	Command.AddCommand(utils.Command)
 	Command.AddCommand(workload.Command)
+	Command.AddCommand(dashboard.Command)
 
 	CheckPrereleaseMode(Command)
 
