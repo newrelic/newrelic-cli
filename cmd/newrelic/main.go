@@ -10,6 +10,7 @@ import (
 
 	// Commands
 	"github.com/newrelic/newrelic-cli/internal/accessmanagement"
+	"github.com/newrelic/newrelic-cli/internal/accountmanagement"
 	"github.com/newrelic/newrelic-cli/internal/agent"
 	"github.com/newrelic/newrelic-cli/internal/aimonitoring"
 	"github.com/newrelic/newrelic-cli/internal/apiaccess"
@@ -68,6 +69,7 @@ func init() {
 	Command.AddCommand(usermanagement.Command)
 	Command.AddCommand(utils.Command)
 	Command.AddCommand(workload.Command)
+	Command.AddCommand(accountmanagement.Command)
 
 	CheckPrereleaseMode(Command)
 
