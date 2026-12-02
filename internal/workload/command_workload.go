@@ -122,6 +122,22 @@ you also have access to.
 	},
 }
 
+var cmdGetCollection = &cobra.Command{
+	Use:     "collection",
+	Short:   "Get a New Relic One workload collection.",
+	Long:    "Get a New Relic One workload collection by account ID and workload GUID.",
+	Example: `newrelic workload collection --accountId 12345678 --guid MjUyMDUyOHxOUjF8V09SS0xPQUR8MTI4Myt`,
+	PreRun:  client.RequireClient,
+	Run: func(cmd *cobra.Command, args []string) {
+		accountID := configAPI.RequireActiveProfileAccountID()
+
+		result, err := client.NRClient.Workloads.GetCollectionWithContext(utils.SignalCtx, accountID, common.EntityGUID(guid))
+		utils.LogIfFatal(err)
+
+		utils.LogIfFatal(output.Print(result))
+	},
+}
+
 var cmdUpdate = &cobra.Command{
 	Use:   "update",
 	Short: "Update a New Relic One workload.",
@@ -212,6 +228,11 @@ The delete command accepts a workload's entity GUID.
 }
 
 func init() {
+	// Collection
+	Command.AddCommand(cmdGetCollection)
+	cmdGetCollection.Flags().StringVarP(&guid, "guid", "g", "", "the GUID of the workload collection to retrieve")
+	utils.LogIfError(cmdGetCollection.MarkFlagRequired("guid"))
+
 	// Get
 	Command.AddCommand(cmdGet)
 	cmdGet.Flags().StringVarP(&guid, "guid", "g", "", "the GUID of the workload")
