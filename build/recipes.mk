@@ -8,8 +8,12 @@
 # cannot also rewrite the hash. If the hash is missing or does not match, the
 # build fails; there is no skip path.
 #
+# The version is read from a pointer file on S3 and then used inside shell
+# commands, so it is only accepted if it looks like a release tag (vX.Y.Z).
+# Anything else is treated as "version unknown" and fails the build.
+#
 EMBEDDED_RECIPES_PATH         ?= internal/install/recipes/files
-RECIPE_ARCHIVE_VERSION        ?= $(shell curl -sLf --retry 3 https://s3.us-east-1.amazonaws.com/nr-downloads-main/install/open-install-library/currentVersion.txt | tr -d '[:space:]')
+RECIPE_ARCHIVE_VERSION        ?= $(shell curl -sLf --retry 3 https://s3.us-east-1.amazonaws.com/nr-downloads-main/install/open-install-library/currentVersion.txt | tr -d '[:space:]' | grep -E '^v[0-9]+(\.[0-9]+){2}$$')
 RECIPE_ARCHIVE_URL            ?= https://s3.us-east-1.amazonaws.com/nr-downloads-main/install/open-install-library/${RECIPE_ARCHIVE_VERSION}/recipes.zip
 RECIPE_ARCHIVE_SHA256_URL     ?= https://github.com/newrelic/open-install-library/releases/download/${RECIPE_ARCHIVE_VERSION}/recipes.zip.sha256
 
@@ -18,7 +22,7 @@ recipes: recipes-clean recipes-fetch
 recipes-fetch:
 	@echo "=== $(PROJECT_NAME) === [ recipes-fetch    ]: fetching recipes $(RECIPE_ARCHIVE_VERSION)..."
 	@if [ -z "$(RECIPE_ARCHIVE_VERSION)" ]; then \
-		echo "=== $(PROJECT_NAME) === [ recipes-fetch    ]: ERROR: could not determine the recipes version from S3 currentVersion.txt"; \
+		echo "=== $(PROJECT_NAME) === [ recipes-fetch    ]: ERROR: could not determine the recipes version (S3 currentVersion.txt is unreachable, empty, or not of the form vX.Y.Z)"; \
 		exit 1; \
 	fi
 	@if ! curl -sSLf --retry 3 -o ${EMBEDDED_RECIPES_PATH}/recipes.zip ${RECIPE_ARCHIVE_URL}; then \
