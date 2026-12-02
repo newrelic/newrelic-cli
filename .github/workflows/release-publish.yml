@@ -365,6 +365,7 @@ jobs:
 
       - name: "Publish CLI: Remove Windows Signing Certificate"
         if: always()
+        continue-on-error: true  # best-effort cleanup: it must never stop the release steps after it
         shell: bash
         run: rm -f "${{ runner.temp }}/windows-signing.pfx"
 
