@@ -107,7 +107,9 @@ jobs:
       - name: "Setup: Install Release Tooling"
         run: |
           set -euo pipefail
-          go install github.com/caarlos0/svu@latest
+          # svu v3+ moved to the module path github.com/caarlos0/svu/v3; @v3.4.4 on this path cannot resolve.
+          # v1.12.0 is what @latest resolves to on this path (checked: byte-identical binary).
+          go install github.com/caarlos0/svu@v1.12.0
           go install github.com/x-motemen/gobump/cmd/gobump@v0.3.0
           go install github.com/git-chglog/git-chglog/cmd/git-chglog@v0.15.4
           go install github.com/client9/misspell/cmd/misspell@v0.3.4

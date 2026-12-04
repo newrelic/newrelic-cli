@@ -20,11 +20,11 @@ fi
 GOBIN=$(go env GOPATH)/bin
 
 # Install release dependencies
-go install github.com/caarlos0/svu@latest
-go install github.com/x-motemen/gobump/cmd/gobump@latest
-go install github.com/x-motemen/gobump/cmd/gobump@latest
-go install github.com/git-chglog/git-chglog/cmd/git-chglog@latest
-go install github.com/client9/misspell/cmd/misspell@latest
+go install github.com/caarlos0/svu@v1.12.0
+go install github.com/x-motemen/gobump/cmd/gobump@v0.3.0
+go install github.com/x-motemen/gobump/cmd/gobump@v0.3.0
+go install github.com/git-chglog/git-chglog/cmd/git-chglog@v0.15.4
+go install github.com/client9/misspell/cmd/misspell@v0.3.4
 
 VER_PACKAGE="internal/version"
 VER_CMD=${GOBIN}/svu
