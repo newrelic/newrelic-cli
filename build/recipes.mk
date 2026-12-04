@@ -12,8 +12,13 @@
 # commands, so it is only accepted if it looks like a release tag (vX.Y.Z).
 # Anything else is treated as "version unknown" and fails the build.
 #
+# The version is looked up once, the first time it is used. A plain
+# `?= $(shell ...)` would repeat the lookup every time the variable is expanded
+# (six times per build here), and if the pointer changed in between, the zip and
+# the hash would be requested for different versions.
+#
 EMBEDDED_RECIPES_PATH         ?= internal/install/recipes/files
-RECIPE_ARCHIVE_VERSION        ?= $(shell curl -sLf --retry 3 https://s3.us-east-1.amazonaws.com/nr-downloads-main/install/open-install-library/currentVersion.txt | tr -d '[:space:]' | grep -E '^v[0-9]+(\.[0-9]+){2}$$')
+RECIPE_ARCHIVE_VERSION        ?= $(eval RECIPE_ARCHIVE_VERSION := $(shell curl -sLf --retry 3 https://s3.us-east-1.amazonaws.com/nr-downloads-main/install/open-install-library/currentVersion.txt | tr -d '[:space:]' | grep -E '^v[0-9]+(\.[0-9]+){2}$$'))$(RECIPE_ARCHIVE_VERSION)
 RECIPE_ARCHIVE_URL            ?= https://s3.us-east-1.amazonaws.com/nr-downloads-main/install/open-install-library/${RECIPE_ARCHIVE_VERSION}/recipes.zip
 RECIPE_ARCHIVE_SHA256_URL     ?= https://github.com/newrelic/open-install-library/releases/download/${RECIPE_ARCHIVE_VERSION}/recipes.zip.sha256
 
