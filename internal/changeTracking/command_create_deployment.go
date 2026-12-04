@@ -1,0 +1,104 @@
+package changeTracking
+
+import (
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/newrelic/newrelic-cli/internal/client"
+	"github.com/newrelic/newrelic-cli/internal/output"
+	"github.com/newrelic/newrelic-cli/internal/utils"
+	"github.com/newrelic/newrelic-client-go/v2/pkg/changetracking"
+	"github.com/newrelic/newrelic-client-go/v2/pkg/common"
+	"github.com/newrelic/newrelic-client-go/v2/pkg/nrtime"
+)
+
+var (
+	deploymentEntityGUID      string
+	deploymentVersion         string
+	deploymentChangelog       string
+	deploymentCommit          string
+	deploymentDeepLink        string
+	deploymentType            string
+	deploymentDescription     string
+	deploymentGroupID         string
+	deploymentTimestamp       int64
+	deploymentUser            string
+	deploymentValidationFlags []string
+)
+
+var CmdChangeTrackingCreateDeployment = &cobra.Command{
+	Use:   "deployment",
+	Short: "Create a New Relic change tracking deployment",
+	Long:  "Create a new deployment record in New Relic change tracking.",
+	Example: `newrelic changeTracking deployment --entityGuid <GUID> --version 1.0.0 --validationFlags FAIL_ON_FIELD_LENGTH
+newrelic changeTracking deployment --entityGuid <GUID> --version 1.0.0 --changelog "https://example.com/changelog" --user "ci-bot" --validationFlags FAIL_ON_FIELD_LENGTH`,
+	PreRun: client.RequireClient,
+	Run: func(cmd *cobra.Command, args []string) {
+		var ts nrtime.EpochMilliseconds
+		if deploymentTimestamp == 0 {
+			ts = nrtime.EpochMilliseconds(time.Now())
+		} else {
+			ts = nrtime.EpochMilliseconds(time.UnixMilli(deploymentTimestamp))
+		}
+
+		deployment := changetracking.ChangeTrackingDeploymentInput{
+			EntityGUID:     common.EntityGUID(deploymentEntityGUID),
+			Version:        deploymentVersion,
+			Changelog:      deploymentChangelog,
+			Commit:         deploymentCommit,
+			DeepLink:       deploymentDeepLink,
+			DeploymentType: changetracking.ChangeTrackingDeploymentType(strings.ToUpper(deploymentType)),
+			Description:    deploymentDescription,
+			GroupId:        deploymentGroupID,
+			Timestamp:      ts,
+			User:           deploymentUser,
+		}
+
+		var flags []changetracking.ChangeTrackingValidationFlag
+		for _, f := range deploymentValidationFlags {
+			switch f {
+			case "ALLOW_CUSTOM_CATEGORY_OR_TYPE":
+				flags = append(flags, changetracking.ChangeTrackingValidationFlagTypes.ALLOW_CUSTOM_CATEGORY_OR_TYPE)
+			case "FAIL_ON_FIELD_LENGTH":
+				flags = append(flags, changetracking.ChangeTrackingValidationFlagTypes.FAIL_ON_FIELD_LENGTH)
+			case "FAIL_ON_REST_API_FAILURES":
+				flags = append(flags, changetracking.ChangeTrackingValidationFlagTypes.FAIL_ON_REST_API_FAILURES)
+			}
+		}
+		dataHandlingRules := changetracking.ChangeTrackingDataHandlingRules{
+			ValidationFlags: flags,
+		}
+
+		result, err := client.NRClient.ChangeTracking.ChangeTrackingCreateDeploymentWithContext(
+			utils.SignalCtx,
+			dataHandlingRules,
+			deployment,
+		)
+		utils.LogIfFatal(err)
+		utils.LogIfFatal(output.Print(result))
+	},
+}
+
+func init() {
+	Command.AddCommand(CmdChangeTrackingCreateDeployment)
+
+	CmdChangeTrackingCreateDeployment.Flags().StringVar(&deploymentEntityGUID, "entityGuid", "", "the entity GUID of the deployment target (required)")
+	utils.LogIfError(CmdChangeTrackingCreateDeployment.MarkFlagRequired("entityGuid"))
+
+	CmdChangeTrackingCreateDeployment.Flags().StringVar(&deploymentVersion, "version", "", "the version of the deployed software (required)")
+	utils.LogIfError(CmdChangeTrackingCreateDeployment.MarkFlagRequired("version"))
+
+	CmdChangeTrackingCreateDeployment.Flags().StringSliceVar(&deploymentValidationFlags, "validationFlags", nil, "comma-separated list of validation flags, e.g. FAIL_ON_FIELD_LENGTH,FAIL_ON_REST_API_FAILURES (required)")
+	utils.LogIfError(CmdChangeTrackingCreateDeployment.MarkFlagRequired("validationFlags"))
+
+	CmdChangeTrackingCreateDeployment.Flags().StringVar(&deploymentChangelog, "changelog", "", "a URL to the changelog or a list of changes")
+	CmdChangeTrackingCreateDeployment.Flags().StringVar(&deploymentCommit, "commit", "", "the commit identifier, e.g. a Git commit SHA")
+	CmdChangeTrackingCreateDeployment.Flags().StringVar(&deploymentDeepLink, "deepLink", "", "a URL to the system that generated the deployment")
+	CmdChangeTrackingCreateDeployment.Flags().StringVar(&deploymentType, "deploymentType", "", "the type of deployment, e.g. BASIC, BLUE_GREEN, CANARY, ROLLING, SHADOW, OTHER")
+	CmdChangeTrackingCreateDeployment.Flags().StringVar(&deploymentDescription, "description", "", "a description of the deployment")
+	CmdChangeTrackingCreateDeployment.Flags().StringVar(&deploymentGroupID, "groupId", "", "an identifier to correlate account-wide changes across entities")
+	CmdChangeTrackingCreateDeployment.Flags().Int64Var(&deploymentTimestamp, "timestamp", 0, "the start time of the deployment in milliseconds since the Unix epoch, defaults to now")
+	CmdChangeTrackingCreateDeployment.Flags().StringVar(&deploymentUser, "user", "", "the username of the deployer or bot")
+}
