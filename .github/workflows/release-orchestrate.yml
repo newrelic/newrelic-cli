@@ -201,9 +201,26 @@ jobs:
             exit 1
           fi
 
+          # make recipes (run later by make snapshot and make release-publish) reads the
+          # recipes.zip.sha256 for this version from the open-install-library GitHub
+          # Release and fails the build if it is missing. Check it now, while nothing
+          # irreversible has happened yet, rather than after the tag is pushed.
+          HASH_URL="https://github.com/newrelic/open-install-library/releases/download/${OIL_VERSION}/recipes.zip.sha256"
+          HTTP_CODE=$(curl -sL --retry 3 -o /dev/null -w "%{http_code}" "${HASH_URL}" || true)
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "❌ recipes.zip.sha256 not found on the GitHub Release for OIL ${OIL_VERSION} (HTTP ${HTTP_CODE})."
+            echo "   URL checked: ${HASH_URL}"
+            echo "   The build refuses to embed recipes without it, so it would fail after the tag is pushed."
+            echo "   currentVersion.txt may point at a release that was deleted or never had a hash."
+            echo "   Fix S3 manually or run a full release with include_oil=true."
+            exit 1
+          fi
+
           echo "ℹ️  CLI-only release — OIL will NOT be updated."
           echo "   The CLI binary will embed OIL version: ${OIL_VERSION}"
           echo "   recipes.zip confirmed reachable at S3."
+          echo "   recipes.zip.sha256 confirmed on the GitHub Release."
           echo "   If this is not the intended OIL version, cancel now and run with include_oil=true."
 
       # ── SECTION 3: OIL RELEASE ────────────────────────────────────────────
