@@ -8,6 +8,11 @@
 # cannot also rewrite the hash. If the hash is missing or does not match, the
 # build fails; there is no skip path.
 #
+# What this does not cover: the version pointer itself lives on S3. Someone who
+# can write there can point it at an older, genuine release that has a hash, and
+# the check still passes. It proves a zip belongs to the version it names, not
+# that the version is the newest.
+#
 # The version is read from a pointer file on S3 and then used inside shell
 # commands, so it is only accepted if it looks like a release tag (vX.Y.Z).
 # Anything else is treated as "version unknown" and fails the build.
