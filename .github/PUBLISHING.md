@@ -37,6 +37,10 @@ repacked or replaced after goreleaser has run.
 | `recipes.zip` | S3 (`nr-downloads-main/install/open-install-library/`), GitHub Releases |
 | `recipes.zip.sha256` | S3, GitHub Releases |
 
+The CLI build (`make recipes`, `build/recipes.mk`) downloads `recipes.zip` from S3 but checks
+it against the `recipes.zip.sha256` published on the open-install-library GitHub Release for
+the same version, and fails if that file is missing or does not match.
+
 ---
 
 ## Access Control

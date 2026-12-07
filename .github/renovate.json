@@ -1,5 +1,5 @@
 {
-  "extends": ["config:base"],
+  "extends": ["config:base", "helpers:pinGitHubActionDigests"],
   "gomodTidy": true,
   "ignoreDeps": [
     "golang.org/x/crypto",
@@ -12,6 +12,12 @@
   "prConcurrentLimit": 4,
   "postUpdateOptions": ["gomodTidy"],
   "packageRules": [
+    {
+      "description": "Our own reusable workflows are called at @main on purpose: the release logic must run as it is on main. Do not pin them to a commit.",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["newrelic/newrelic-cli"],
+      "enabled": false
+    },
     {
       "matchDatasources": ["docker"],
       "matchPackageNames": ["alpine"],
