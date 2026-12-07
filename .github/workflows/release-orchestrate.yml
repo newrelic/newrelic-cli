@@ -180,13 +180,25 @@ jobs:
           # whatever OIL version S3 currently points to. Verify that version is
           # valid and reachable before any irreversible git changes are made.
           # This also catches a stale currentVersion.txt left by a failed prior run.
+          # "|| true": without it a failed download ends the step here with no message, and
+          # the explanation below is never printed.
           OIL_VERSION=$(curl -sf \
             "https://s3.us-east-1.amazonaws.com/nr-downloads-main/install/open-install-library/currentVersion.txt" \
-            | tr -d '[:space:]')
+            | tr -d '[:space:]' || true)
 
           if [ -z "$OIL_VERSION" ]; then
             echo "❌ Could not read OIL currentVersion.txt from S3."
             echo "   S3 may be unreachable, or the file is empty."
+            exit 1
+          fi
+
+          # make recipes only accepts a release tag of the form vX.Y.Z (build/recipes.mk).
+          # Apply the same rule here so a pointer the build would reject stops the run
+          # now, before the tag is pushed, and not after.
+          if ! printf '%s' "$OIL_VERSION" | grep -Eq '^v[0-9]+(\.[0-9]+){2}$'; then
+            echo "❌ OIL currentVersion.txt on S3 is not a release tag of the form vX.Y.Z."
+            echo "   The build refuses to use it, so it would fail after the tag is pushed."
+            echo "   Fix S3 manually or run a full release with include_oil=true."
             exit 1
           fi
 
@@ -217,10 +229,23 @@ jobs:
             exit 1
           fi
 
+          # The checks above only prove the two URLs answer 200. Run the real build step
+          # once as well, now, so a zip that does not match its hash (or a hash file that
+          # is empty or not a hash) stops the run here and not after the tag is pushed.
+          # It unpacks into internal/install/recipes/files, which is gitignored, and this
+          # job only ever stages CHANGELOG.md, so nothing from there is committed.
+          if ! make recipes; then
+            echo "❌ make recipes failed for OIL ${OIL_VERSION} (see the output above)."
+            echo "   The build would fail the same way after the tag is pushed."
+            echo "   Fix S3 manually or run a full release with include_oil=true."
+            exit 1
+          fi
+
           echo "ℹ️  CLI-only release — OIL will NOT be updated."
           echo "   The CLI binary will embed OIL version: ${OIL_VERSION}"
           echo "   recipes.zip confirmed reachable at S3."
           echo "   recipes.zip.sha256 confirmed on the GitHub Release."
+          echo "   make recipes verified the zip against that hash."
           echo "   If this is not the intended OIL version, cancel now and run with include_oil=true."
 
       # ── SECTION 3: OIL RELEASE ────────────────────────────────────────────
@@ -431,8 +456,9 @@ jobs:
           TAG: ${{ steps.version.outputs.cli_version }}
         run: |
           set -euo pipefail
-          # OIL's release.yml is retired — this tag is a version marker only.
-          # All S3 uploads happen in release-publish.yml via OIDC.
+          # This tag is a version marker only. All S3 uploads happen in release-publish.yml
+          # via OIDC. OIL's own release.yml (static AWS keys) still triggers on v* tags; it
+          # is kept from running here only by the [skip ci] in the marker commit above.
           git -C .oil tag -a "${TAG}" -m "Release ${TAG}"
           git -C .oil push origin "${TAG}"
           echo "✅ OIL tag ${TAG} pushed."

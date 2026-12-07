@@ -23,7 +23,10 @@
 # the hash would be requested for different versions.
 #
 EMBEDDED_RECIPES_PATH         ?= internal/install/recipes/files
-RECIPE_ARCHIVE_VERSION        ?= $(eval RECIPE_ARCHIVE_VERSION := $(shell curl -sLf --retry 3 https://s3.us-east-1.amazonaws.com/nr-downloads-main/install/open-install-library/currentVersion.txt | tr -d '[:space:]' | grep -E '^v[0-9]+(\.[0-9]+){2}$$'))$(RECIPE_ARCHIVE_VERSION)
+# Every download gets a connection timeout and an overall time limit per attempt, so a
+# stalled connection fails the build instead of hanging it. The zip is about 0.6 MB.
+RECIPE_CURL_OPTS              ?= --connect-timeout 10 --max-time 120 --retry 3
+RECIPE_ARCHIVE_VERSION        ?= $(eval RECIPE_ARCHIVE_VERSION := $(shell curl -sLf $(RECIPE_CURL_OPTS) https://s3.us-east-1.amazonaws.com/nr-downloads-main/install/open-install-library/currentVersion.txt | tr -d '[:space:]' | grep -E '^v[0-9]+(\.[0-9]+){2}$$'))$(RECIPE_ARCHIVE_VERSION)
 RECIPE_ARCHIVE_URL            ?= https://s3.us-east-1.amazonaws.com/nr-downloads-main/install/open-install-library/${RECIPE_ARCHIVE_VERSION}/recipes.zip
 RECIPE_ARCHIVE_SHA256_URL     ?= https://github.com/newrelic/open-install-library/releases/download/${RECIPE_ARCHIVE_VERSION}/recipes.zip.sha256
 
@@ -35,13 +38,13 @@ recipes-fetch:
 		echo "=== $(PROJECT_NAME) === [ recipes-fetch    ]: ERROR: could not determine the recipes version (S3 currentVersion.txt is unreachable, empty, or not of the form vX.Y.Z)"; \
 		exit 1; \
 	fi
-	@if ! curl -sSLf --retry 3 -o ${EMBEDDED_RECIPES_PATH}/recipes.zip ${RECIPE_ARCHIVE_URL}; then \
+	@if ! curl -sSLf $(RECIPE_CURL_OPTS) -o ${EMBEDDED_RECIPES_PATH}/recipes.zip ${RECIPE_ARCHIVE_URL}; then \
 		echo "=== $(PROJECT_NAME) === [ recipes-fetch    ]: ERROR: could not download ${RECIPE_ARCHIVE_URL}"; \
 		rm -f ${EMBEDDED_RECIPES_PATH}/recipes.zip; \
 		exit 1; \
 	fi
 	@echo "=== $(PROJECT_NAME) === [ recipes-fetch    ]: verifying recipes integrity against the GitHub Release hash..."
-	@if ! curl -sSLf --retry 3 -o ${EMBEDDED_RECIPES_PATH}/recipes.zip.sha256 ${RECIPE_ARCHIVE_SHA256_URL}; then \
+	@if ! curl -sSLf $(RECIPE_CURL_OPTS) -o ${EMBEDDED_RECIPES_PATH}/recipes.zip.sha256 ${RECIPE_ARCHIVE_SHA256_URL}; then \
 		echo "=== $(PROJECT_NAME) === [ recipes-fetch    ]: ERROR: recipes.zip.sha256 not available at ${RECIPE_ARCHIVE_SHA256_URL}; refusing to embed unverified recipes"; \
 		rm -f ${EMBEDDED_RECIPES_PATH}/recipes.zip ${EMBEDDED_RECIPES_PATH}/recipes.zip.sha256; \
 		exit 1; \
