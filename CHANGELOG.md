@@ -1,3 +1,8 @@
+<a name="v0.117.5"></a>
+## [v0.117.5] - 2026-12-07
+### Bug Fixes
+- **build:** make the recipes.zip check fail closed, and pin the build's tools and actions ([#1991](https://github.com/newrelic/newrelic-cli/issues/1991))
+
 <a name="v0.117.4"></a>
 ## [v0.117.4] - 2026-12-02
 ### Bug Fixes
@@ -3025,7 +3030,8 @@
 - **profile:** Add listing of profiles to command
 - **profile:** Enable reading of profiles and use Region/APIKey from default profile
 
-[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.4...HEAD
+[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.5...HEAD
+[v0.117.5]: https://github.com/newrelic/newrelic-cli/compare/v0.117.4...v0.117.5
 [v0.117.4]: https://github.com/newrelic/newrelic-cli/compare/v0.117.3...v0.117.4
 [v0.117.3]: https://github.com/newrelic/newrelic-cli/compare/v0.117.2...v0.117.3
 [v0.117.2]: https://github.com/newrelic/newrelic-cli/compare/v0.117.1...v0.117.2
