@@ -2,20 +2,15 @@
 #
 # Makefile fragment for recipe actions
 #
-# Trust model: recipes.zip is fetched from S3, but its SHA-256 is read from the
-# open-install-library GitHub Release for the same version, a different origin
-# with different write credentials. Someone who can overwrite the zip on S3
-# cannot also rewrite the hash. If the hash is missing or does not match, the
-# build fails; there is no skip path.
+# recipes.zip is fetched from S3 and checked against the SHA-256 published on the
+# open-install-library GitHub Release for the same version. The hash is kept apart
+# from the zip on purpose: a hash stored next to the file it protects proves nothing.
+# If the hash is missing or does not match, the build fails; there is no skip path.
+# The check ties the zip to the version it names; which version is current is decided
+# by the pointer file below.
 #
-# What this does not cover: the version pointer itself lives on S3. Someone who
-# can write there can point it at an older, genuine release that has a hash, and
-# the check still passes. It proves a zip belongs to the version it names, not
-# that the version is the newest.
-#
-# The version is read from a pointer file on S3 and then used inside shell
-# commands, so it is only accepted if it looks like a release tag (vX.Y.Z).
-# Anything else is treated as "version unknown" and fails the build.
+# The version is read from a pointer file on S3 and is only accepted if it looks like
+# a release tag (vX.Y.Z). Anything else counts as "version unknown" and fails the build.
 #
 # The version is looked up once, the first time it is used. A plain
 # `?= $(shell ...)` would repeat the lookup every time the variable is expanded

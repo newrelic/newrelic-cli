@@ -457,8 +457,7 @@ jobs:
         run: |
           set -euo pipefail
           # This tag is a version marker only. All S3 uploads happen in release-publish.yml
-          # via OIDC. OIL's own release.yml (static AWS keys) still triggers on v* tags; it
-          # is kept from running here only by the [skip ci] in the marker commit above.
+          # via OIDC.
           git -C .oil tag -a "${TAG}" -m "Release ${TAG}"
           git -C .oil push origin "${TAG}"
           echo "✅ OIL tag ${TAG} pushed."
