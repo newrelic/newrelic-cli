@@ -255,12 +255,17 @@ make recipes
 
 Recipe files are stored in `internal/install/recipes/files`. Once files have been
 fetched, they will be included in future CLI builds. If a particular version of
-the recipe library is desired, the archive download URL can be passed to the make
-target via the `RECIPES_ARCHIVE_URL` option:
+the recipe library is desired, its version can be passed to the make target via the
+`RECIPE_ARCHIVE_VERSION` option:
 
 ```
-make recipes RECIPES_ARCHIVE_URL=https://github.com/newrelic/open-install-library/releases/download/v0.50.0/recipes.zip
+make recipes RECIPE_ARCHIVE_VERSION=v0.117.4
 ```
+
+The download is checked against the SHA-256 published with the same release of
+[open-install-library](https://github.com/newrelic/open-install-library/releases)
+(`recipes.zip.sha256`), and the build stops if that file is missing or does not
+match. Only releases that publish one can be used.
 
 To clean recipe files, use the `recipes-clean` target:
 
