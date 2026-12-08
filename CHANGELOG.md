@@ -1,3 +1,11 @@
+<a name="v0.117.6"></a>
+## [v0.117.6] - 2026-12-08
+### Bug Fixes
+- **deps:** bump alpine 3.24 -> 3.25.0 ([#1902](https://github.com/newrelic/newrelic-cli/issues/1902))
+
+### Documentation Updates
+- **readme:** remove the Snap package from the supported install methods ([#2037](https://github.com/newrelic/newrelic-cli/issues/2037))
+
 <a name="v0.117.5"></a>
 ## [v0.117.5] - 2026-12-07
 ### Bug Fixes
@@ -3030,7 +3038,8 @@
 - **profile:** Add listing of profiles to command
 - **profile:** Enable reading of profiles and use Region/APIKey from default profile
 
-[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.5...HEAD
+[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.6...HEAD
+[v0.117.6]: https://github.com/newrelic/newrelic-cli/compare/v0.117.5...v0.117.6
 [v0.117.5]: https://github.com/newrelic/newrelic-cli/compare/v0.117.4...v0.117.5
 [v0.117.4]: https://github.com/newrelic/newrelic-cli/compare/v0.117.3...v0.117.4
 [v0.117.3]: https://github.com/newrelic/newrelic-cli/compare/v0.117.2...v0.117.3
