@@ -113,13 +113,7 @@ msiexec.exe /qn /i "$env:TEMP\NewRelicCLIInstaller.msi" | Out-Null; `
 
 `curl -Ls https://download.newrelic.com/install/newrelic-cli/scripts/install.sh | bash`
 
-#### Snapcraft
-
-Linux binaries can be installed via [Snapcraft](https://snapcraft.io/). With the `snapd` daemon installed, run:
-
-```
-sudo snap install newrelic-cli
-```
+> **Note:** The Snap package is no longer published. If you installed the CLI with `snap install`, you have version 0.68.7 (released May 2023, the last Snap release) and will not receive updates. Run `sudo snap remove newrelic-cli` and reinstall using one of the methods above.
 
 ### Pre-built binaries
 
