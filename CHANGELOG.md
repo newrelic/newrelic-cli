@@ -1,5 +1,10 @@
+<a name="v0.117.8"></a>
+## [v0.117.8] - 2026-12-10
+### Bug Fixes
+- **aimonitoring:** add the `aimonitoring dataset create-json` sub-command ([#1956](https://github.com/newrelic/newrelic-cli/issues/1956))
+
 <a name="v0.117.7"></a>
-## [v0.117.7] - 2026-12-01
+## [v0.117.7] - 2026-12-10
 <a name="v0.117.6"></a>
 ## [v0.117.6] - 2026-12-08
 ### Bug Fixes
@@ -3040,7 +3045,8 @@
 - **profile:** Add listing of profiles to command
 - **profile:** Enable reading of profiles and use Region/APIKey from default profile
 
-[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.7...HEAD
+[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.8...HEAD
+[v0.117.8]: https://github.com/newrelic/newrelic-cli/compare/v0.117.7...v0.117.8
 [v0.117.7]: https://github.com/newrelic/newrelic-cli/compare/v0.117.6...v0.117.7
 [v0.117.6]: https://github.com/newrelic/newrelic-cli/compare/v0.117.5...v0.117.6
 [v0.117.5]: https://github.com/newrelic/newrelic-cli/compare/v0.117.4...v0.117.5
