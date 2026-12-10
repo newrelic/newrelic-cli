@@ -512,7 +512,12 @@ func enrichHistoryChunk(ctx context.Context, nrql playgroundNRQLFunc, chunk []pl
 		return nil, ctx.Err()
 	}
 	if failed > 0 {
-		opts.progressf("warning: could not read the stored config of %d run(s), their variants and variables are empty: %v", failed, firstErr)
+		if len(opts.models) > 0 {
+			// Without its config a run's model is unknown, so --model cannot match it.
+			opts.progressf("warning: could not read the stored config of %d run(s), so they are left out of the --model results: %v", failed, firstErr)
+		} else {
+			opts.progressf("warning: could not read the stored config of %d run(s), their variants and variables are empty: %v", failed, firstErr)
+		}
 	}
 
 	return details, nil

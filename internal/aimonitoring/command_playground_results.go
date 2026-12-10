@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 
 	"github.com/newrelic/newrelic-client-go/v2/pkg/nrdb"
@@ -52,6 +53,9 @@ Exit codes:
   0  the run finished (or, without --wait, the stored results were printed)
   1  the run failed, or the command could not read the run
   2  --timeout passed before the run finished; partial results are printed
+
+If the wait is interrupted (Ctrl-C) or the reads keep failing, the results read
+so far are printed too, and the exit code is 1.
 `,
 	Example: `newrelic aimonitoring playground results --run-id <runId>
 newrelic aimonitoring playground results --run-id <runId> --wait --timeout 5m
@@ -61,6 +65,12 @@ newrelic aimonitoring playground results --run-id <runId> --evaluator-response`,
 	PreRun: client.RequireClient,
 	Run: func(cmd *cobra.Command, args []string) {
 		results, err := runPlaygroundResults(utils.SignalCtx, playgroundResultsRunID, playgroundResultsWait, playgroundResultsTimeout)
+		if err != nil && hasPlaygroundResults(results) {
+			// The poll was interrupted (Ctrl-C, or repeated read errors): keep what was read.
+			if printErr := output.Print(filterPlaygroundResults(results, playgroundResultsLLMResponse, playgroundResultsEvaluatorResponse)); printErr != nil {
+				log.Warn(printErr)
+			}
+		}
 		utils.LogIfFatal(err)
 
 		utils.LogIfFatal(output.Print(filterPlaygroundResults(results, playgroundResultsLLMResponse, playgroundResultsEvaluatorResponse)))

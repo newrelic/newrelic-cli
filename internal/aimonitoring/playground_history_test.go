@@ -646,6 +646,20 @@ func TestHistoryModelFilterSkipsRunsWhoseConfigCannotBeRead(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"run-b"}, ids(got))
 	assert.Contains(t, progress.String(), "could not read the stored config")
+	assert.Contains(t, progress.String(), "left out of the --model results", "the warning says the run was dropped, not just empty")
+}
+
+func TestHistoryConfigFailureWithoutModelFilterKeepsTheRun(t *testing.T) {
+	f := &histFake{t: t, runs: []histRun{
+		{id: "run-a", startedAt: 3000, status: "SUCCESS", cfg: cfgFor("gpt-4o", "A"), cfgFail: true},
+	}}
+	opts, progress := histOpts(10)
+
+	got, err := listPlaygroundHistory(context.Background(), f.run, 1, opts)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"run-a"}, ids(got))
+	assert.Contains(t, progress.String(), "their variants and variables are empty")
+	assert.NotContains(t, progress.String(), "--model")
 }
 
 func TestHistoryTheRunListQueryFailing(t *testing.T) {

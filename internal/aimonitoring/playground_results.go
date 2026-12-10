@@ -846,6 +846,11 @@ func withOverflow(ctx context.Context, nrql playgroundNRQLFunc, meta playgroundR
 	return assessPlaygroundRun(meta, snap, timedOut)
 }
 
+// hasPlaygroundResults reports whether a read got far enough to have anything to show.
+func hasPlaygroundResults(res playgroundResults) bool {
+	return res.RunID != "" && len(res.Results) > 0
+}
+
 // playgroundExitCode maps a run state to the process exit code:
 // 0 finished, 1 failed, 2 timed out.
 func playgroundExitCode(state string) int {

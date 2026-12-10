@@ -857,3 +857,32 @@ func TestGetResultsFailedRunStillReadsPartialResults(t *testing.T) {
 	assert.Equal(t, playgroundStateFailed, res.State)
 	assert.Equal(t, playgroundStatusSuccess, res.Results[0].Status, "partial results are printed")
 }
+
+func TestGetResultsReturnsWhatWasReadWhenPollingFails(t *testing.T) {
+	clock := newClock()
+	f := &fakeNRQL{t: t,
+		status: func(int) []nrdb.NRDBResult { return status("PENDING") },
+		comps:  func(int) []nrdb.NRDBResult { return nil },
+		evals:  func(int) []nrdb.NRDBResult { return nil },
+		failOn: func(kind string, call int) error {
+			if kind == "status" && call >= 2 {
+				return errors.New("503")
+			}
+
+			return nil
+		},
+	}
+	opts, _ := clock.opts(true, time.Hour)
+
+	res, err := getPlaygroundResults(context.Background(), f.run, twoVariantMeta(), opts)
+	assert.ErrorContains(t, err, "503")
+	assert.True(t, hasPlaygroundResults(res), "the first read is returned with the error")
+	assert.Equal(t, "run1", res.RunID)
+}
+
+func TestHasPlaygroundResults(t *testing.T) {
+	assert.False(t, hasPlaygroundResults(playgroundResults{}))
+	assert.False(t, hasPlaygroundResults(playgroundResults{RunID: "r"}))
+	assert.False(t, hasPlaygroundResults(playgroundResults{Results: []playgroundResult{{}}}))
+	assert.True(t, hasPlaygroundResults(playgroundResults{RunID: "r", Results: []playgroundResult{{}}}))
+}
