@@ -21,11 +21,21 @@ run-name: "Release: Publish ${{ github.ref_name }}"
 #   The CLI tag annotation contains `include_oil=true` or `include_oil=false`,
 #   written by release-orchestrate.yml. Atomic, immutable, no TOCTOU races.
 #
+# Write once (nothing published under a version on S3 is ever replaced):
+#   • Every file under a version folder is written by scripts/s3-put-once.sh, which sends
+#     If-None-Match: *, so S3 itself refuses to replace an existing key (even when two
+#     runs race) and any refusal fails the step. The pointer files (currentVersion.txt,
+#     scripts/install.sh, scripts/install.ps1) are the only S3 keys written without it,
+#     on purpose, and they are written last.
+#   • The "Guard" step stops the job before the first write when a version folder
+#     already has files.
+#   • The concurrency group below keeps two runs of one tag from overlapping.
+#
 # Re-runs:
-#   A version folder on S3 is written once. The "Guard" step stops the job when
-#   the folder already holds files, and the versioned uploads use --no-overwrite
-#   (S3 itself refuses to replace an existing object). If this workflow fails
-#   after it has uploaded something, do not re-run it: cut a new version.
+#   Do not re-run the "publish" job after it has written anything: cut a new version,
+#   and do not delete the tag (the next version is computed from the tags). The
+#   "release-windows-installer" and "publish-packages" jobs can be re-run: an object
+#   that is already published with identical bytes is accepted.
 #
 # Security controls:
 #   • Triggered exclusively by protected v* tags.
@@ -50,6 +60,12 @@ on:
 permissions:
   contents: write
   id-token: write
+
+# One run per tag at a time. A second run for the same tag (a deleted tag pushed again)
+# waits, and then stops at the "Guard" step because the first run already wrote files.
+concurrency:
+  group: release-publish-${{ github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
 
@@ -162,9 +178,9 @@ jobs:
           for prefix in ${prefixes}; do
             # The backticks are a JMESPath literal (an empty list), not a command substitution.
             # shellcheck disable=SC2016
-            n=$(aws s3api list-objects-v2 --bucket nr-downloads-main --prefix "${prefix}" --max-items 1 --query 'length(Contents || `[]`)' --output text)
+            n=$(aws s3api list-objects-v2 --bucket nr-downloads-main --prefix "${prefix}" --max-keys 1 --no-paginate --query 'length(Contents || `[]`)' --output text)
             if [ "${n}" != "0" ]; then
-              echo "::error::s3://nr-downloads-main/${prefix} already has files. Nothing was uploaded. A version is published once: cut a new version."
+              echo "::error::s3://nr-downloads-main/${prefix} already has files. Nothing was uploaded. A version is published once: cut a new version, and do not delete the tag."
               exit 1
             fi
           done
@@ -179,9 +195,9 @@ jobs:
       # binary embeds the correct OIL version.
       # OIDC works here because this workflow is triggered by a v* tag push,
       # so github.ref is refs/tags/v*, matching the trust policy sub-claim.
-      # The versioned uploads (recipes.zip, its hash, the CLI release artifacts) pass
-      # --no-overwrite, which sends If-None-Match: * so S3 refuses to replace a file. The
-      # pointer files (currentVersion.txt, install.sh) are meant to be replaced and do not.
+      # The versioned uploads (recipes.zip, its hash, the CLI release artifacts) go through
+      # scripts/s3-put-once.sh, so S3 refuses to replace a file. The pointer files
+      # (currentVersion.txt, install.sh) are meant to be replaced and do not.
 
       - name: "Publish OIL: Verify OIL Tag Exists"
         if: steps.tag_meta.outputs.include_oil == 'true'
@@ -230,12 +246,12 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ steps.oil_tag.outputs.tag }}"
-          aws s3 cp --no-overwrite recipes.zip \
+          scripts/s3-put-once.sh recipes.zip \
             "s3://nr-downloads-main/install/open-install-library/${TAG}/recipes.zip"
-          echo "✅ recipes.zip uploaded to S3"
-          aws s3 cp --no-overwrite recipes.zip.sha256 \
+          echo "✅ recipes.zip is on S3"
+          scripts/s3-put-once.sh recipes.zip.sha256 \
             "s3://nr-downloads-main/install/open-install-library/${TAG}/recipes.zip.sha256"
-          echo "✅ recipes.zip.sha256 uploaded to S3"
+          echo "✅ recipes.zip.sha256 is on S3"
 
       - name: "Publish OIL: Upload currentVersion.txt to S3"
         if: steps.tag_meta.outputs.include_oil == 'true'
@@ -553,6 +569,30 @@ jobs:
           fi
           echo "✅ Asset verified — uploaded ${AGE}s ago"
 
+      # The release artifacts go first and the pointer files last: install.sh and install.ps1
+      # read currentVersion.txt and then download from that version's folder, so the pointer
+      # must not name a version whose folder is still being filled.
+      - name: "Publish CLI: Upload Release Artifacts to S3"
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.get-latest-tag.outputs.tag }}"
+          uploaded=0
+          while IFS= read -r -d '' path; do
+            rel="${path#dist/}"
+            # These file names, at any depth under dist/ (the selection this step has always used).
+            case "${rel}" in
+              newrelic-cli_*.txt|newrelic-cli_*.sig|newrelic-cli_*.zip|newrelic-cli_*.gz|newrelic-cli_*.rpm|newrelic-cli_*.deb|newrelic_*) ;;
+              *) continue ;;
+            esac
+            scripts/s3-put-once.sh "${path}" "s3://nr-downloads-main/install/newrelic-cli/${TAG}/${rel}"
+            uploaded=$((uploaded + 1))
+          done < <(find dist -type f -print0 | sort -z)
+          if [ "${uploaded}" -eq 0 ]; then
+            echo "::error::No release artifacts were found under dist/ to upload."
+            exit 1
+          fi
+          echo "✅ ${uploaded} CLI release artifacts are on S3 at install/newrelic-cli/${TAG}/"
+
       - name: "Publish CLI: Write currentVersion.txt"
         run: |
           set -euo pipefail
@@ -573,23 +613,6 @@ jobs:
             s3://nr-downloads-main/install/newrelic-cli/currentVersion.txt \
             --cache-control no-cache
           echo "✅ CLI currentVersion.txt updated to ${{ steps.get-latest-tag.outputs.tag }}."
-
-      - name: "Publish CLI: Upload Release Artifacts to S3"
-        run: |
-          set -euo pipefail
-          TAG="${{ steps.get-latest-tag.outputs.tag }}"
-          aws s3 cp --recursive --no-overwrite \
-            --exclude "*" \
-            --include "newrelic-cli_*.txt" \
-            --include "newrelic-cli_*.sig" \
-            --include "newrelic-cli_*.zip" \
-            --include "newrelic-cli_*.gz" \
-            --include "newrelic-cli_*.rpm" \
-            --include "newrelic-cli_*.deb" \
-            --include "newrelic_*" \
-            ./dist \
-            "s3://nr-downloads-main/install/newrelic-cli/${TAG}/"
-          echo "✅ CLI release artifacts uploaded to S3 at install/newrelic-cli/${TAG}/"
 
   # ── JOB 2: Windows installer ───────────────────────────────────────────────
   release-windows-installer:
