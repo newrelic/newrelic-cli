@@ -375,6 +375,44 @@ newrelic aimonitoring playground evaluators
 ]
 ```
 
+### `aimonitoring playground run` - Start a playground run
+
+> **Needs access that customer API keys do not have yet.** Starting a run and creating the playground entity are hidden from User API keys (`Cannot query field`). The command is written but not yet tested against a live account; `--dry-run` works today.
+
+Reads the run input from a JSON or YAML file (the shape printed by `playground config`), finds or creates your playground entity in the active account, starts the run and prints its run id.
+
+**Flags:** `--file` (required, `-` for standard input), `--wait`, `--timeout` (default `3m`, only used with `--wait`), `--dry-run`.
+
+```bash
+# repeat or change a past run
+newrelic aimonitoring playground config --run-id <runId> --output-file run.yaml
+newrelic aimonitoring playground run --file run.yaml
+
+# start it and wait for the results
+newrelic aimonitoring playground run --file run.yaml --wait --timeout 5m
+
+# only check the file and print what would be sent
+newrelic aimonitoring playground run --file run.yaml --dry-run
+```
+
+The file is checked before anything is sent: up to 5 variations and 5 inputs, 1 to 11 messages of up to 40,000 characters per variation, a `USER` message in every variation, and no unknown keys. Missing `variationId` and `inputId` values are generated. Exit codes are the same as `playground results`.
+
+### `aimonitoring playground models` - List the models a run can use
+
+> **Needs access that customer API keys do not have yet.** `providerType` and `actor.aiMonitoring.modelsForProvider` are hidden from User API keys. The command is written but not yet tested against a live account.
+
+Lists the models of the account's model providers, with capabilities and parameters (such as temperature) and their limits. Expired models and the provider types the UI hides are left out.
+
+**Flags:** `--provider-name`, `--provider-type`.
+
+```bash
+newrelic aimonitoring playground models
+newrelic aimonitoring playground models --provider-name my-openai
+newrelic aimonitoring playground models --provider-type OPENAI
+```
+
+With only `--provider-type` the providers are not read, so entries have no `providerId`. A run's variation needs the `providerId` of the provider you saved, so use `--provider-name` or no flag to find it.
+
 ### `aimonitoring events` - Query AI Monitoring telemetry
 
 Runs a NRQL `SELECT` against one of the NRDB event types reported for AI Monitoring, selected via `--type`:
@@ -430,10 +468,14 @@ internal/aimonitoring/
 ├── command_playground_history.go    # playground history command
 ├── command_playground_config.go     # playground config command
 ├── command_playground_evaluators.go  # playground evaluators command
+├── command_playground_run.go        # playground run command
+├── command_playground_models.go     # playground models command
 ├── playground_results.go            # results polling, completeness rules, blob decoding
 ├── playground_history.go            # history listing, filters, variants and variable names
 ├── playground_config.go             # stored run config -> run input, output file
 ├── playground_evaluators.go         # managed and custom evaluators of the account
+├── playground_run.go                # run file checks, playground entity, run mutation
+├── playground_models.go             # providers and models of the account
 ├── entity_search.go                 # paginated EntityManagement entitySearch helper
 ├── command_test.go
 ├── command_events_test.go
@@ -448,6 +490,8 @@ internal/aimonitoring/
 ├── playground_results_filter_test.go
 ├── playground_history_test.go
 ├── playground_config_test.go
+├── playground_run_test.go
+├── playground_models_test.go
 └── playground_evaluators_test.go
 ```
 
