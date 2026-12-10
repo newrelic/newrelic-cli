@@ -36,6 +36,16 @@ export NEW_RELIC_ACCOUNT_ID="your-account-id"
   - `--limit` — the maximum number of records to return (default `0`, every record)
 - **`newrelic aimonitoring dataset-version list`** — list every version of a dataset
   - `--dataset-id` — the dataset to list versions for (required, get it from `dataset search`)
+- **`newrelic aimonitoring playground results`** — read the results of a playground run, optionally waiting for it to finish
+  - `--run-id` — the run to read (required)
+  - `--wait` — poll until the run has finished; `--timeout` — how long to wait (default `3m`)
+- **`newrelic aimonitoring playground history`** — list your past playground runs, newest first
+  - `--since` (default `30 days ago`), `--limit` (default `30`, up to `100`)
+  - `--model <id,...>`, `--evaluator <name,...>` — only runs that use one of these models or evaluators
+- **`newrelic aimonitoring playground config`** — get the config a past run used, in the shape of the playground run input
+  - `--run-id` — the run to read (required)
+  - `--output-file` — write the config to this JSON file instead of printing it
+- **`newrelic aimonitoring playground evaluators`** — list the evaluators a playground run can use (managed and custom)
 
 ## Command Reference
 
@@ -202,6 +212,161 @@ newrelic aimonitoring dataset delete --id <datasetId> --yes
 { "versionId": "MTIzfEFJTXxEQVRBU0VUX1ZFUlNJT058Mg" }
 ```
 
+### `aimonitoring playground results` - Read the results of a playground run
+
+Prints one entry per completion (one variation run against one input): the response, latency, token counts and, for every evaluator, its score, whether it passed and the threshold.
+
+**Flags:** `--run-id` (required), `--wait`, `--timeout` (default `3m`, only used with `--wait`).
+
+```bash
+# what is stored right now
+newrelic aimonitoring playground results --run-id <runId>
+
+# wait for the run to finish (progress goes to stderr, JSON to stdout)
+newrelic aimonitoring playground results --run-id <runId> --wait --timeout 5m > results.json
+```
+
+With `--wait` the command checks after 2s and backs off to every 10s until the run status is `SUCCESS` or `FAILED`, every variation × input has a completion, and every evaluator has a result for every successful completion. A `SUCCESS` status alone does not mean the run is done: it only means the run was queued.
+
+Responses longer than 4096 characters are stored as the first 4096 characters plus a blob. The command reads the blob (through the `blob()` NRQL function) and returns the full response. If the blob cannot be read, the entry has `"responseTruncated": true`.
+
+**Exit codes:** `0` finished (without `--wait`: the stored results were printed), `1` the run failed or could not be read, `2` the timeout passed before the run finished (the partial results are still printed).
+
+**Response:**
+
+```json
+{
+  "runId": "1ddb46c2-aa1a-4de1-904a-78fb1111987e",
+  "state": "complete",
+  "runStatus": "SUCCESS",
+  "startedAt": "2026-11-30T08:44:38Z",
+  "results": [
+    {
+      "variationId": "variant_1",
+      "label": "Variant A",
+      "model": "gpt-4o",
+      "inputId": "varset_1",
+      "status": "success",
+      "response": "...",
+      "latencyMs": 18399,
+      "promptTokens": 27,
+      "completionTokens": 1322,
+      "evaluations": [
+        { "evaluator": "TOXICITY", "id": "<evaluatorId>", "status": "success", "score": 0.085, "passed": true, "threshold": 0.5 }
+      ]
+    }
+  ]
+}
+```
+
+`state` is `running`, `complete`, `failed` or `timed_out`. A completion or evaluation has the status `success`, `failed` (with an `error`), `pending` (not stored yet) or `missing` (still absent when the timeout passed). Runs are looked up in the last 30 days.
+
+### `aimonitoring playground history` - List your past playground runs
+
+Lists the runs you started, newest first, like the run history table in the playground. For every run: the run id, when it started, its latest status, the variants (label and model), the evaluators, and the **names** of the input variables (never their values).
+
+**Flags:** `--since` (default `30 days ago`; also `7d`, `12h`, `2w` or a date like `2026-11-01`), `--limit` (default `30`, 1 to 100), `--model <id,...>`, `--evaluator <name,...>` (comma separated, any case).
+
+```bash
+newrelic aimonitoring playground history
+newrelic aimonitoring playground history --since 7d --limit 10
+newrelic aimonitoring playground history --model gpt-4o,gpt-4.1 --evaluator toxicity
+```
+
+- **Your runs:** the runs started by the current user in the active account (`triggered_by`).
+- **Filters come before the limit:** with `--model` or `--evaluator`, older runs are read until `--limit` matching runs are found, or until 200 runs have been checked (a note on stderr says so).
+- **Evaluators** are the ones that produced a result for the run (`uniques(metric_name)` on `PlaygroundCompletionEvaluation`, as in the UI). Managed evaluators are shown by their label (`Answer relevancy`) and can be filtered by the label or the stored name (`ANSWER_RELEVANCY`). Custom evaluators keep their name.
+- **Variants and variable names** come from the config stored with each run. If it cannot be read, the run is still listed with empty `variants` and `variables`, and a warning goes to stderr.
+- **How far back:** only as far as the account keeps its events (30 days on the staging account used for testing).
+
+**Response:**
+
+```json
+[
+  {
+    "runId": "657a12de-2b05-4751-98b0-18f6f357addb",
+    "startedAt": "2026-12-01T12:02:41Z",
+    "status": "SUCCESS",
+    "variants": [
+      { "label": "Variant A", "model": "gpt-4o" },
+      { "label": "Variant B", "model": "gpt-4.1" }
+    ],
+    "evaluators": ["Jailbreak", "Answer relevancy", "MY CUSTOM EVALUATOR"],
+    "variables": ["topic", "tone"]
+  }
+]
+```
+
+`status` is the latest status of the run (`PENDING`, `SUCCESS`, `FAILED`), or `UNKNOWN` if it could not be read.
+
+### `aimonitoring playground config` - Get the config a past run used
+
+Prints the configuration that was stored with a run, in the shape of the playground run input (`variations`, `inputs`, `evaluators` and `dataset`, without the playground entity), so that it can be edited and run again. The stored model parameters (`params`) are printed as `modelParams`.
+
+**Flags:** `--run-id` (required), `--output-file` (optional).
+
+```bash
+newrelic aimonitoring playground config --run-id <runId>
+
+# save it to edit it
+newrelic aimonitoring playground config --run-id <runId> --output-file config.json
+```
+
+- **Output file:** written as JSON, readable by you only (`0600`). An existing file is never replaced; the command stops with an error instead. Nothing is printed to stdout when `--output-file` is used.
+- **Sensitive data:** the config holds the prompts and the input values exactly as they were stored. A warning on stderr reminds you to check it before you share it.
+- **Dataset runs:** `dataset` holds the dataset id, the dataset version id (not `latest`) and the ids of the rows. `inputs` is empty.
+- **How far back:** the run is looked up 365 days back, as far as the account keeps its events. The config is then read from a window of one day around the time the run started.
+- Warnings go to stderr and the JSON to stdout.
+
+**Response:**
+
+```json
+{
+  "variations": [
+    {
+      "variationId": "variant_1",
+      "labelName": "Variant A",
+      "providerId": "<providerId>",
+      "modelId": "gpt-4o",
+      "modelParams": [{ "key": "temperature", "value": "1.0" }],
+      "messages": [
+        { "role": "SYSTEM", "content": "You are a helpful assistant." },
+        { "role": "USER", "content": "Explain {{topic}}." }
+      ]
+    }
+  ],
+  "inputs": [
+    { "inputId": "varset_1", "values": [{ "name": "topic", "value": "cats" }] }
+  ],
+  "evaluators": ["TOXICITY"]
+}
+```
+
+### `aimonitoring playground evaluators` - List the evaluators a run can use
+
+Lists the evaluators of the active account: the built-in (**managed**) ones and the ones created in the account (**custom**). For each: `id`, `name` and `type`, and for managed evaluators a `status`. Use the `id` in the `evaluators` list of a playground run. It has no flags.
+
+```bash
+newrelic aimonitoring playground evaluators
+```
+
+- **Managed:** read from the account's `AI_EVALUATION_CONFIG` entity. The id is the evaluator type (`TOXICITY`) and the name is its label (`Toxicity`). A managed evaluator that is switched off in that config (for example `TOPIC_CONTROL`) is not listed.
+- **Custom:** the `CUSTOM_EVALUATION` entities that belong to the account. The id is the entity id and the name is the one given to the evaluator.
+- **Status (managed only):** `available`, or `coming soon` for `FAITHFULNESS` and `CONTEXTUAL_RELEVANCY`. The account config enables them, but the playground UI greys them out because their results are not wired up yet. They are still listed. The list is a copy of the UI's (`DISABLED_MANAGED_EVALUATOR_TYPES`), so it has to follow the UI.
+- **Order:** managed evaluators first, then custom ones, each sorted by name.
+- **Drafts:** a custom evaluator that is still being set up cannot be told apart from a finished one with an API key (`lastCompletedStep` is hidden), so it is listed too, and it has no `status`.
+- **Score polarity** (whether a high score is good or bad) is not shown. It is hidden for custom evaluators, and the playground uses it only to colour and rank scores.
+
+**Response:**
+
+```json
+[
+  { "id": "ANSWER_RELEVANCY", "name": "Answer relevancy", "type": "managed", "status": "available" },
+  { "id": "FAITHFULNESS", "name": "Faithfulness", "type": "managed", "status": "coming soon" },
+  { "id": "<entityId>", "name": "My judge", "type": "custom" }
+]
+```
+
 ### `aimonitoring events` - Query AI Monitoring telemetry
 
 Runs a NRQL `SELECT` against one of the NRDB event types reported for AI Monitoring, selected via `--type`:
@@ -252,6 +417,15 @@ internal/aimonitoring/
 ├── command_dataset_records.go       # dataset records command
 ├── helpers.go                       # shared helpers (confirmation prompt)
 ├── command_dataset_version_list.go  # dataset-version list command
+├── command_playground.go            # playground command group
+├── command_playground_results.go    # playground results command
+├── command_playground_history.go    # playground history command
+├── command_playground_config.go     # playground config command
+├── command_playground_evaluators.go  # playground evaluators command
+├── playground_results.go            # results polling, completeness rules, blob decoding
+├── playground_history.go            # history listing, filters, variants and variable names
+├── playground_config.go             # stored run config -> run input, output file
+├── playground_evaluators.go         # managed and custom evaluators of the account
 ├── entity_search.go                 # paginated EntityManagement entitySearch helper
 ├── command_test.go
 ├── command_events_test.go
@@ -261,7 +435,11 @@ internal/aimonitoring/
 ├── command_dataset_delete_test.go
 ├── command_dataset_delete_version_test.go
 ├── command_dataset_records_test.go
-└── command_dataset_version_list_test.go
+├── command_dataset_version_list_test.go
+├── playground_results_test.go
+├── playground_history_test.go
+├── playground_config_test.go
+└── playground_evaluators_test.go
 ```
 
 ## Additional Resources
