@@ -216,7 +216,7 @@ newrelic aimonitoring dataset delete --id <datasetId> --yes
 
 Prints one entry per completion (one variation run against one input): the response, latency, token counts and, for every evaluator, its score, whether it passed and the threshold.
 
-**Flags:** `--run-id` (required), `--wait`, `--timeout` (default `3m`, only used with `--wait`).
+**Flags:** `--run-id` (required), `--wait`, `--timeout` (default `3m`, only used with `--wait`), `--llm-response`, `--evaluator-response`.
 
 ```bash
 # what is stored right now
@@ -224,7 +224,15 @@ newrelic aimonitoring playground results --run-id <runId>
 
 # wait for the run to finish (progress goes to stderr, JSON to stdout)
 newrelic aimonitoring playground results --run-id <runId> --wait --timeout 5m > results.json
+
+# only what the model produced (response, latency, tokens)
+newrelic aimonitoring playground results --run-id <runId> --llm-response
+
+# only what the evaluators said (score, pass/fail, threshold)
+newrelic aimonitoring playground results --run-id <runId> --evaluator-response
 ```
+
+Each entry keeps its variation, input and status with either flag. Without a flag, or with both, everything is printed.
 
 With `--wait` the command checks after 2s and backs off to every 10s until the run status is `SUCCESS` or `FAILED`, every variation × input has a completion, and every evaluator has a result for every successful completion. A `SUCCESS` status alone does not mean the run is done: it only means the run was queued.
 
@@ -437,6 +445,7 @@ internal/aimonitoring/
 ├── command_dataset_records_test.go
 ├── command_dataset_version_list_test.go
 ├── playground_results_test.go
+├── playground_results_filter_test.go
 ├── playground_history_test.go
 ├── playground_config_test.go
 └── playground_evaluators_test.go

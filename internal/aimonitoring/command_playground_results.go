@@ -19,6 +19,9 @@ var (
 	playgroundResultsRunID   string
 	playgroundResultsWait    bool
 	playgroundResultsTimeout string
+
+	playgroundResultsLLMResponse       bool
+	playgroundResultsEvaluatorResponse bool
 )
 
 var cmdPlaygroundResults = &cobra.Command{
@@ -35,6 +38,11 @@ polls until the run has finished: the run status is SUCCESS or FAILED, every
 variation x input has a completion, and every evaluator has a result for
 every completion. It checks after 2s, then backs off to every 10s.
 
+Use --llm-response to print only what the model produced (response, latency
+and token counts), or --evaluator-response to print only what the evaluators
+said (score, pass/fail and threshold). Each entry keeps its variation, input
+and status. Without either flag, or with both, everything is printed.
+
 Progress is written to stderr and the JSON result to stdout, so the output
 can be piped. Responses longer than 4096 characters are read in full from
 the blob stored with the event; if that blob cannot be read the entry has
@@ -46,14 +54,16 @@ Exit codes:
   2  --timeout passed before the run finished; partial results are printed
 `,
 	Example: `newrelic aimonitoring playground results --run-id <runId>
-newrelic aimonitoring playground results --run-id <runId> --wait --timeout 5m`,
+newrelic aimonitoring playground results --run-id <runId> --wait --timeout 5m
+newrelic aimonitoring playground results --run-id <runId> --llm-response
+newrelic aimonitoring playground results --run-id <runId> --evaluator-response`,
 	Args:   cobra.NoArgs,
 	PreRun: client.RequireClient,
 	Run: func(cmd *cobra.Command, args []string) {
 		results, err := runPlaygroundResults(utils.SignalCtx, playgroundResultsRunID, playgroundResultsWait, playgroundResultsTimeout)
 		utils.LogIfFatal(err)
 
-		utils.LogIfFatal(output.Print(results))
+		utils.LogIfFatal(output.Print(filterPlaygroundResults(results, playgroundResultsLLMResponse, playgroundResultsEvaluatorResponse)))
 
 		if code := playgroundExitCode(results.State); code != 0 {
 			os.Exit(code)
@@ -104,5 +114,7 @@ func init() {
 	cmdPlaygroundResults.Flags().StringVar(&playgroundResultsRunID, "run-id", "", "the ID of the playground run")
 	cmdPlaygroundResults.Flags().BoolVar(&playgroundResultsWait, "wait", false, "poll until the run has finished")
 	cmdPlaygroundResults.Flags().StringVar(&playgroundResultsTimeout, "timeout", playgroundDefaultTimeout.String(), "with --wait, how long to wait before giving up, such as 90s or 3m")
+	cmdPlaygroundResults.Flags().BoolVar(&playgroundResultsLLMResponse, "llm-response", false, "print only the model's response, latency and token counts")
+	cmdPlaygroundResults.Flags().BoolVar(&playgroundResultsEvaluatorResponse, "evaluator-response", false, "print only the evaluator scores and verdicts")
 	utils.LogIfError(cmdPlaygroundResults.MarkFlagRequired("run-id"))
 }

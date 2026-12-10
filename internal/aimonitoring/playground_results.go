@@ -116,6 +116,38 @@ type playgroundEvaluation struct {
 	Error     string   `json:"error,omitempty"`
 }
 
+// filterPlaygroundResults keeps only the part of every completion the caller asked for.
+//
+// llm keeps what the model produced: the response, latency and token counts.
+// evaluator keeps what the evaluators said about it: their scores and verdicts.
+// The variation, input, status and error stay in both, so each entry can still be
+// told apart. With neither or both set, everything is kept.
+func filterPlaygroundResults(res playgroundResults, llm, evaluator bool) playgroundResults {
+	if llm == evaluator {
+		return res
+	}
+
+	filtered := make([]playgroundResult, len(res.Results))
+
+	for i, r := range res.Results {
+		if llm {
+			r.Evaluations = nil
+		} else {
+			r.Response = nil
+			r.ResponseTruncated = false
+			r.LatencyMs = nil
+			r.PromptTokens = nil
+			r.CompletionTokens = nil
+		}
+
+		filtered[i] = r
+	}
+
+	res.Results = filtered
+
+	return res
+}
+
 // ---------------------------------------------------------------------------
 // Stored run config (the blob written with the PENDING run event)
 // ---------------------------------------------------------------------------
