@@ -2,6 +2,7 @@ package aimonitoring
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,6 +22,7 @@ var (
 	playgroundRunWait    bool
 	playgroundRunTimeout string
 	playgroundRunDryRun  bool
+	playgroundRunExample bool
 )
 
 var cmdPlaygroundRun = &cobra.Command{
@@ -60,7 +62,24 @@ newrelic aimonitoring playground run --file run.yaml --dry-run`,
 	Args:   cobra.NoArgs,
 	PreRun: client.RequireClient,
 	Run: func(cmd *cobra.Command, args []string) {
+		if playgroundRunExample {
+			fmt.Print(playgroundRunConfigExample)
+
+			return
+		}
+
+		if playgroundRunFile == "" {
+			utils.LogIfFatal(errors.New("--file is required (or use --example to see a correct config)"))
+		}
+
 		out, state, err := runPlaygroundRun(utils.SignalCtx, playgroundRunFile, playgroundRunWait, playgroundRunTimeout, playgroundRunDryRun)
+
+		var configErr *playgroundConfigError
+		if errors.As(err, &configErr) {
+			fmt.Fprint(os.Stderr, "Error: "+configErr.Error())
+			os.Exit(1)
+		}
+
 		utils.LogIfFatal(err)
 
 		utils.LogIfFatal(output.Print(out))
@@ -91,7 +110,24 @@ func runPlaygroundRun(ctx context.Context, path string, wait bool, timeout strin
 		return nil, "", fmt.Errorf("failed to read the run file: %w", err)
 	}
 
-	parsed, err := parsePlaygroundRunFile(data)
+	accountID := configAPI.RequireActiveProfileAccountID()
+	graph := func(ctx context.Context, query string, variables map[string]interface{}, resp interface{}) error {
+		return client.NRClient.NerdGraph.QueryWithResponseAndContext(ctx, query, variables, resp)
+	}
+
+	var parsed playgroundRunInput
+
+	if isPlaygroundRunConfig(data) {
+		cfg, cfgErr := parsePlaygroundRunConfig(data)
+		if cfgErr != nil {
+			return nil, "", cfgErr
+		}
+
+		parsed, err = loadPlaygroundRunInput(ctx, graph, accountID, path, cfg)
+	} else {
+		parsed, err = parsePlaygroundRunFile(data)
+	}
+
 	if err != nil {
 		return nil, "", err
 	}
@@ -103,11 +139,6 @@ func runPlaygroundRun(ctx context.Context, path string, wait bool, timeout strin
 
 	if dryRun {
 		return in, "", nil
-	}
-
-	accountID := configAPI.RequireActiveProfileAccountID()
-	graph := func(ctx context.Context, query string, variables map[string]interface{}, resp interface{}) error {
-		return client.NRClient.NerdGraph.QueryWithResponseAndContext(ctx, query, variables, resp)
 	}
 
 	userID, err := currentUserID(ctx)
@@ -157,9 +188,9 @@ func runPlaygroundRun(ctx context.Context, path string, wait bool, timeout strin
 func init() {
 	cmdPlayground.AddCommand(cmdPlaygroundRun)
 
-	cmdPlaygroundRun.Flags().StringVar(&playgroundRunFile, "file", "", "the JSON or YAML file with the run input, or - for standard input")
+	cmdPlaygroundRun.Flags().StringVar(&playgroundRunFile, "file", "", "the JSON or YAML file with the run config, or - for standard input")
+	cmdPlaygroundRun.Flags().BoolVar(&playgroundRunExample, "example", false, "print a correct run config and exit")
 	cmdPlaygroundRun.Flags().BoolVar(&playgroundRunWait, "wait", false, "poll until the run has finished and print its results")
 	cmdPlaygroundRun.Flags().StringVar(&playgroundRunTimeout, "timeout", playgroundDefaultTimeout.String(), "with --wait, how long to wait before giving up, such as 90s or 3m")
 	cmdPlaygroundRun.Flags().BoolVar(&playgroundRunDryRun, "dry-run", false, "check the file and print the run input, without starting anything")
-	utils.LogIfError(cmdPlaygroundRun.MarkFlagRequired("file"))
 }

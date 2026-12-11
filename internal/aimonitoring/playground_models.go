@@ -74,6 +74,15 @@ const playgroundModelsQuery = `query($providerType: String!) { actor { aiMonitor
   }
 } } }`
 
+// The same listing without providerType, which customer API keys cannot read yet:
+// enough to find a saved provider by its name.
+const playgroundProviderNamesQuery = `query($cursor: String) { actor { entityManagement {
+  entitySearch(query: "type = 'AI_PROVIDER_CONFIG'", cursor: $cursor) {
+    nextCursor
+    entities { id name ... on EntityManagementAiProviderConfigEntity { scope { id type } } }
+  }
+} } }`
+
 type playgroundProvidersResponse struct {
 	Actor struct {
 		EntityManagement struct {
@@ -132,6 +141,15 @@ type playgroundModelsResponse struct {
 
 // listPlaygroundProviders returns the model providers configured in the account, sorted by name.
 func listPlaygroundProviders(ctx context.Context, graph playgroundGraphFunc, accountID int) ([]playgroundProvider, error) {
+	return readPlaygroundProviders(ctx, graph, accountID, playgroundProvidersQuery, true)
+}
+
+// listPlaygroundProviderNames returns the account's providers with their id and name, but no type.
+func listPlaygroundProviderNames(ctx context.Context, graph playgroundGraphFunc, accountID int) ([]playgroundProvider, error) {
+	return readPlaygroundProviders(ctx, graph, accountID, playgroundProviderNamesQuery, false)
+}
+
+func readPlaygroundProviders(ctx context.Context, graph playgroundGraphFunc, accountID int, query string, needType bool) ([]playgroundProvider, error) {
 	scopeID := fmt.Sprintf("%d", accountID)
 	out := []playgroundProvider{}
 	seen := map[string]bool{}
@@ -141,13 +159,13 @@ func listPlaygroundProviders(ctx context.Context, graph playgroundGraphFunc, acc
 	for page := 0; page < maxEntitySearchPages; page++ {
 		var resp playgroundProvidersResponse
 
-		if err := graph(ctx, playgroundProvidersQuery, map[string]interface{}{"cursor": cursor}, &resp); err != nil {
+		if err := graph(ctx, query, map[string]interface{}{"cursor": cursor}, &resp); err != nil {
 			return nil, fmt.Errorf("failed to read the model providers: %w", err)
 		}
 
 		search := resp.Actor.EntityManagement.EntitySearch
 		for _, e := range search.Entities {
-			if e.ID == "" || seen[e.ID] || e.Scope.Type != "ACCOUNT" || e.Scope.ID != scopeID || e.ProviderType == "" {
+			if e.ID == "" || seen[e.ID] || e.Scope.Type != "ACCOUNT" || e.Scope.ID != scopeID || (needType && e.ProviderType == "") {
 				continue
 			}
 
