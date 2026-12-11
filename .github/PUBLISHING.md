@@ -62,14 +62,12 @@ open-install-library is included, `install/open-install-library/<tag>/`). A vers
 
 - The "Guard" step of `release-publish.yml` stops the run before its first write if either S3 folder already has
   files.
-- Every file in those folders is written by `scripts/s3-put-once.sh`. It sends `If-None-Match: *`, so S3 itself
-  refuses to replace an existing object, even when two runs race. The refusal fails the step; the only thing it
-  accepts is an object that is already there with identical bytes.
+- Every file in those folders is written with `aws s3api put-object --if-none-match '*'`, so S3 itself refuses to
+  replace an existing object, even when two runs race, and the refusal fails the step.
 - The files that change on every release (`currentVersion.txt`, `scripts/install.sh`, `scripts/install.ps1`) sit
   outside the version folders and are meant to be replaced. They are written last, after every artifact, so the
   pointer never names a version whose folder is still being filled.
 
-If the `publish` job fails after it has written anything, do not re-run it: cut a new version. Never delete the tag
-of a failed release: the next version is computed from the tags, and a deleted tag makes the next run reuse the same
-version, which the Guard refuses. The `release-windows-installer` and `publish-packages` jobs can be re-run on their
-own.
+If a release job fails after it has written anything, do not re-run it: cut a new version. Never delete the tag of a
+failed release: the next version is computed from the tags, and a deleted tag makes the next run reuse the same
+version, which the Guard refuses.

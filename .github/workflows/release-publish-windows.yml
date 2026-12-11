@@ -85,15 +85,15 @@ jobs:
       - name: Upload Windows MSI
         id: upload-windows-msi
         run: |
-          # Written once: S3 refuses to replace it, and a re-run of this job accepts identical bytes.
-          ./scripts/s3-put-once.sh NewRelicCLIInstaller.msi s3://nr-downloads-main/install/newrelic-cli/${{ steps.get-latest-tag.outputs.tag }}/NewRelicCLIInstaller.msi
+          # Written once: S3 refuses to replace an existing file, and the step fails if it does.
+          aws s3api put-object --bucket nr-downloads-main --if-none-match '*' --key "install/newrelic-cli/${{ steps.get-latest-tag.outputs.tag }}/NewRelicCLIInstaller.msi" --body NewRelicCLIInstaller.msi > /dev/null
 
       - name: Generate and upload MSI SHA-256
         run: |
           sha256sum NewRelicCLIInstaller.msi | awk '{print $1}' > NewRelicCLIInstaller.msi.sha256
           echo "MSI SHA-256: $(cat NewRelicCLIInstaller.msi.sha256)"
-          ./scripts/s3-put-once.sh NewRelicCLIInstaller.msi.sha256 s3://nr-downloads-main/install/newrelic-cli/${{ steps.get-latest-tag.outputs.tag }}/NewRelicCLIInstaller.msi.sha256
-          echo "✅ NewRelicCLIInstaller.msi.sha256 is on S3."
+          aws s3api put-object --bucket nr-downloads-main --if-none-match '*' --key "install/newrelic-cli/${{ steps.get-latest-tag.outputs.tag }}/NewRelicCLIInstaller.msi.sha256" --body NewRelicCLIInstaller.msi.sha256 > /dev/null
+          echo "✅ NewRelicCLIInstaller.msi.sha256 uploaded to S3."
 
       - name: Verify MSI SHA-256 on S3
         run: |
