@@ -26,7 +26,7 @@ run-name: "Release: Publish ${{ github.ref_name }}"
 #     --if-none-match '*'`, so S3 itself refuses to replace an existing key (even when two
 #     runs race) and any refusal fails the step. The pointer files (currentVersion.txt,
 #     scripts/install.sh, scripts/install.ps1) are the only S3 keys written without it, on
-#     purpose, and they are written last.
+#     purpose. This job writes them after the release artifacts.
 #   • The "Guard" step stops the job before the first write when a version folder
 #     already has files.
 #   • The concurrency group below keeps two runs of one tag from overlapping.
@@ -567,9 +567,11 @@ jobs:
           fi
           echo "✅ Asset verified — uploaded ${AGE}s ago"
 
-      # The release artifacts go first and the pointer files last: install.sh and install.ps1
-      # read currentVersion.txt and then download from that version's folder, so the pointer
-      # must not name a version whose folder is still being filled.
+      # The release artifacts go first and the pointer files after them: install.sh reads
+      # currentVersion.txt and then downloads from that version's folder, so the pointer must not
+      # name a version whose release artifacts are still being uploaded. The Windows installer
+      # (MSI) is uploaded by a later job, release-publish-windows.yml, which writes
+      # currentVersion.txt again after the MSI.
       - name: "Publish CLI: Upload Release Artifacts to S3"
         run: |
           set -euo pipefail
