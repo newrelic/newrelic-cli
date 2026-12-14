@@ -377,25 +377,41 @@ newrelic aimonitoring playground evaluators
 
 ### `aimonitoring playground run` - Start a playground run
 
-> **Needs access that customer API keys do not have yet.** Starting a run and creating the playground entity are hidden from User API keys (`Cannot query field`). The command is written but not yet tested against a live account; `--dry-run` works today.
+> **Needs access that customer API keys do not have yet.** Starting a run and creating the playground entity are not confirmed to work with a User API key. The command is written but not yet tested against a live account; `--dry-run` works today.
 
-Reads the run input from a JSON or YAML file (the shape printed by `playground config`), finds or creates your playground entity in the active account, starts the run and prints its run id.
+Without `--file` the command asks for everything in the terminal, one question at a time, and prints the run id when the run has started:
 
-**Flags:** `--file` (required, `-` for standard input), `--wait`, `--timeout` (default `3m`, only used with `--wait`), `--dry-run`.
+1. **Variant name.** The default is `Variant A`, then `Variant B`. The same rules as the playground UI apply: required, up to 100 characters, none of `@ # $ % / \ ? , "`, no duplicates.
+2. **Model provider**, from the providers saved in the account, then the **model** of that provider. If the API key cannot read the provider type or the model list yet, you type the model id.
+3. **System prompt** (optional) and **user prompt**. Finish each with two empty lines.
+4. **Another variant?** For every later variant you can reuse the previous variant's model and prompts, or choose again. A run has up to 5 variants.
+5. **Dataset?** If yes, an example `playground-dataset.json` is written in the current directory. Edit it with the dataset's entity id and row ids, then confirm. An existing file is never overwritten.
+6. If the prompts use `{{placeholders}}` and there is no dataset, you are asked for a value of each.
+7. **Evaluators?** If yes, pick any number of the account's managed and custom evaluators. The ones the UI greys out as "coming soon" are not offered.
+8. A summary, and **Start the run?**
+
+Then read the answers with `playground results --run-id <runId>`.
+
+With `--file` the run is read from a JSON or YAML file instead. Either the run config below (`schemaVersion: 1`, names a person would write) or the run input printed by `playground config`.
+
+**Flags:** `--file` (`-` for standard input), `--example`, `--wait`, `--timeout` (default `3m`, only used with `--wait`), `--dry-run`.
 
 ```bash
-# repeat or change a past run
-newrelic aimonitoring playground config --run-id <runId> --output-file run.yaml
-newrelic aimonitoring playground run --file run.yaml
+# answer the questions
+newrelic aimonitoring playground run
 
-# start it and wait for the results
+# from a file
+newrelic aimonitoring playground run --file run.yaml
 newrelic aimonitoring playground run --file run.yaml --wait --timeout 5m
 
-# only check the file and print what would be sent
-newrelic aimonitoring playground run --file run.yaml --dry-run
+# only check, and print what would be sent
+newrelic aimonitoring playground run --dry-run
+
+# print a correct config to start from
+newrelic aimonitoring playground run --example > run.json
 ```
 
-The file is checked before anything is sent: up to 5 variations and 5 inputs, 1 to 11 messages of up to 40,000 characters per variation, a `USER` message in every variation, and no unknown keys. Missing `variationId` and `inputId` values are generated. Exit codes are the same as `playground results`.
+The config of a file is checked before anything is sent, and every problem is listed with its place (for example `variants[0].messages[1].role`) and a "did you mean" for names that are almost right. Limits: up to 5 variants and 5 inputs, 1 to 11 messages of up to 40,000 characters per variant, and a `user` message in every variant. Exit codes are the same as `playground results`.
 
 ### `aimonitoring playground models` - List the models a run can use
 
@@ -475,6 +491,9 @@ internal/aimonitoring/
 ├── playground_config.go             # stored run config -> run input, output file
 ├── playground_evaluators.go         # managed and custom evaluators of the account
 ├── playground_run.go                # run file checks, playground entity, run mutation
+├── playground_runconfig.go          # readable run config: checks and suggestions
+├── playground_wizard.go             # interactive run: the questions
+├── playground_prompter.go           # terminal prompts
 ├── playground_models.go             # providers and models of the account
 ├── entity_search.go                 # paginated EntityManagement entitySearch helper
 ├── command_test.go
@@ -491,6 +510,8 @@ internal/aimonitoring/
 ├── playground_history_test.go
 ├── playground_config_test.go
 ├── playground_run_test.go
+├── playground_runconfig_test.go
+├── playground_wizard_test.go
 ├── playground_models_test.go
 └── playground_evaluators_test.go
 ```

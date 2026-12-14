@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/newrelic/newrelic-client-go/v2/pkg/nrdb"
 
@@ -30,9 +32,15 @@ var cmdPlaygroundRun = &cobra.Command{
 	Short: "Start an AI Monitoring playground run",
 	Long: `Start an AI Monitoring playground run
 
-The run command reads the run input from a JSON or YAML file, finds (or creates)
-your playground entity in the active account, starts the run and prints its run
-id. The file has the same shape as the output of "playground config", so a past
+The run command starts a run in the active account and prints its run id. Without
+--file it asks for everything in the terminal, one question at a time: a name,
+the model provider, the model, the system prompt and the user prompt of each
+variant (a later variant can reuse the model and prompts of the previous one),
+then optionally a dataset and the evaluators. With --file it reads the run from
+a JSON or YAML file instead.
+
+From a file: the command finds (or creates) your playground entity, starts the run and
+prints its run id. The file has the same shape as the output of "playground config", so a past
 run can be repeated or changed:
 
   newrelic aimonitoring playground config --run-id <runId> --output-file run.yaml
@@ -56,7 +64,8 @@ Exit codes:
   1  the run could not be started, or it failed
   2  --timeout passed before the run finished; partial results are printed
 `,
-	Example: `newrelic aimonitoring playground run --file run.yaml
+	Example: `newrelic aimonitoring playground run
+newrelic aimonitoring playground run --file run.yaml
 newrelic aimonitoring playground run --file run.yaml --wait --timeout 5m
 newrelic aimonitoring playground run --file run.yaml --dry-run`,
 	Args:   cobra.NoArgs,
@@ -68,8 +77,8 @@ newrelic aimonitoring playground run --file run.yaml --dry-run`,
 			return
 		}
 
-		if playgroundRunFile == "" {
-			utils.LogIfFatal(errors.New("--file is required (or use --example to see a correct config)"))
+		if playgroundRunFile == "" && !term.IsTerminal(int(os.Stdin.Fd())) {
+			utils.LogIfFatal(errors.New("no terminal to ask questions in: pass --file (or use --example to see a correct config)"))
 		}
 
 		out, state, err := runPlaygroundRun(utils.SignalCtx, playgroundRunFile, playgroundRunWait, playgroundRunTimeout, playgroundRunDryRun)
@@ -78,6 +87,12 @@ newrelic aimonitoring playground run --file run.yaml --dry-run`,
 		if errors.As(err, &configErr) {
 			fmt.Fprint(os.Stderr, "Error: "+configErr.Error())
 			os.Exit(1)
+		}
+
+		if errors.Is(err, errPlaygroundWizardCancelled) {
+			log.Info("run cancelled")
+
+			return
 		}
 
 		utils.LogIfFatal(err)
@@ -105,11 +120,6 @@ func runPlaygroundRun(ctx context.Context, path string, wait bool, timeout strin
 		return nil, "", err
 	}
 
-	data, err := readPlaygroundRunFile(path)
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to read the run file: %w", err)
-	}
-
 	accountID := configAPI.RequireActiveProfileAccountID()
 	graph := func(ctx context.Context, query string, variables map[string]interface{}, resp interface{}) error {
 		return client.NRClient.NerdGraph.QueryWithResponseAndContext(ctx, query, variables, resp)
@@ -117,7 +127,33 @@ func runPlaygroundRun(ctx context.Context, path string, wait bool, timeout strin
 
 	var parsed playgroundRunInput
 
-	if isPlaygroundRunConfig(data) {
+	interactive := path == ""
+
+	var data []byte
+
+	if !interactive {
+		data, err = readPlaygroundRunFile(path)
+		if err != nil {
+			return nil, "", fmt.Errorf("failed to read the run file: %w", err)
+		}
+	}
+
+	if interactive {
+		wiz := &playgroundWizard{graph: graph, accountID: accountID, prompt: terminalPrompter{}, out: os.Stderr, datasetFile: playgroundDatasetExampleFile}
+
+		parsed, err = wiz.run(ctx)
+		if err == nil {
+			fmt.Fprint(os.Stderr, playgroundRunSummary(parsed))
+
+			if !dryRun {
+				var ok bool
+
+				if ok, err = wiz.prompt.Confirm("Start the run?", true); err == nil && !ok {
+					err = errPlaygroundWizardCancelled
+				}
+			}
+		}
+	} else if isPlaygroundRunConfig(data) {
 		cfg, cfgErr := parsePlaygroundRunConfig(data)
 		if cfgErr != nil {
 			return nil, "", cfgErr

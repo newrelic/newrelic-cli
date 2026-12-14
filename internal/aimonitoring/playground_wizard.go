@@ -1,0 +1,610 @@
+package aimonitoring
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"unicode/utf8"
+)
+
+// The interactive run asks the user for everything a run needs, one question
+// at a time, and builds the run input from the answers.
+
+const (
+	// Same limits and characters as the variant name field of the playground UI.
+	playgroundVariantNameSuffixes = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+	playgroundDatasetExampleFile = "playground-dataset.json"
+
+	// Used when the model list cannot be read, so the model is typed in by hand. These are
+	// the values the playground UI starts a new variant with.
+	playgroundDefaultTemperature         = "1.0"
+	playgroundDefaultMaxCompletionTokens = "16384"
+)
+
+// playgroundVariantNameInvalid is VARIANT_LABEL_INVALID_CHARACTERS of the playground UI.
+var playgroundVariantNameInvalid = regexp.MustCompile(`[@#$%/\\?,"]`)
+
+var errPlaygroundWizardCancelled = errors.New("cancelled")
+
+// playgroundPrompter asks the user questions. The terminal one is in playground_prompter.go.
+type playgroundPrompter interface {
+	Input(message, def string, validate func(string) error) (string, error)
+	Multiline(message string) (string, error)
+	Select(message string, options []string, def int) (int, error)
+	MultiSelect(message string, options []string) ([]int, error)
+	Confirm(message string, def bool) (bool, error)
+}
+
+type playgroundWizard struct {
+	graph     playgroundGraphFunc
+	accountID int
+	prompt    playgroundPrompter
+	out       io.Writer
+
+	// datasetFile is where the example dataset file is written.
+	datasetFile string
+}
+
+// playgroundWizardVariant is what is asked for one variant, kept so the next one can reuse it.
+type playgroundWizardVariant struct {
+	name         string
+	provider     playgroundProvider
+	modelID      string
+	modelParams  []playgroundRunKV
+	systemPrompt string
+	userPrompt   string
+}
+
+// ---------------------------------------------------------------------------
+// Rules
+// ---------------------------------------------------------------------------
+
+// nextPlaygroundVariantName is the name the playground UI gives a new variant: "Variant A", "Variant B", ...
+func nextPlaygroundVariantName(used []string) string {
+	taken := map[string]bool{}
+	for _, u := range used {
+		taken[strings.ToLower(u)] = true
+	}
+
+	for _, letter := range playgroundVariantNameSuffixes {
+		if name := "Variant " + string(letter); !taken[strings.ToLower(name)] {
+			return name
+		}
+	}
+
+	return fmt.Sprintf("Variant %d", len(used)+1)
+}
+
+// validatePlaygroundVariantName applies the rules of the variant name field of the playground UI.
+func validatePlaygroundVariantName(name string, used []string) error {
+	name = strings.TrimSpace(name)
+
+	switch {
+	case name == "":
+		return errors.New("variant name is required")
+	case utf8.RuneCountInString(name) > playgroundMaxVariantLabelChars:
+		return fmt.Errorf("maximum of %d characters", playgroundMaxVariantLabelChars)
+	case playgroundVariantNameInvalid.MatchString(name):
+		return errors.New(`avoid special characters such as @, #, $, %, /, \, ?, comma or quotes`)
+	}
+
+	for _, u := range used {
+		if strings.EqualFold(u, name) {
+			return errors.New("a variant with this name already exists")
+		}
+	}
+
+	return nil
+}
+
+func previewPrompt(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if utf8.RuneCountInString(s) > 50 {
+		return string([]rune(s)[:50]) + "..."
+	}
+
+	return s
+}
+
+// ---------------------------------------------------------------------------
+// The questions
+// ---------------------------------------------------------------------------
+
+func (w *playgroundWizard) say(format string, args ...interface{}) {
+	fmt.Fprintf(w.out, format+"\n", args...)
+}
+
+// run asks all the questions and returns the run input.
+func (w *playgroundWizard) run(ctx context.Context) (playgroundRunInput, error) {
+	in := playgroundRunInput{}
+
+	providers, typesKnown, err := w.loadProviders(ctx)
+	if err != nil {
+		return in, err
+	}
+
+	if len(providers) == 0 {
+		return in, errors.New("the account has no model providers: add one in the playground first")
+	}
+
+	var prev *playgroundWizardVariant
+
+	names := []string{}
+
+	for {
+		v, err := w.askVariant(ctx, providers, typesKnown, names, prev)
+		if err != nil {
+			return in, err
+		}
+
+		names = append(names, v.name)
+		prev = &v
+
+		in.Variations = append(in.Variations, playgroundRunVariation{
+			VariationID: fmt.Sprintf("variant_%d", len(in.Variations)+1),
+			LabelName:   v.name,
+			ProviderID:  v.provider.ID,
+			ModelID:     v.modelID,
+			ModelParams: v.modelParams,
+			Messages:    variantMessages(v),
+		})
+
+		if len(in.Variations) >= playgroundMaxVariants {
+			w.say("\nThat is the most a run can have: %d variants.", playgroundMaxVariants)
+
+			break
+		}
+
+		more, err := w.prompt.Confirm("Add another variant?", false)
+		if err != nil {
+			return in, err
+		}
+
+		if !more {
+			break
+		}
+	}
+
+	in.Dataset, err = w.askDataset()
+	if err != nil {
+		return in, err
+	}
+
+	if in.Dataset == nil {
+		in.Inputs, err = w.askInputs(in.Variations)
+		if err != nil {
+			return in, err
+		}
+	}
+
+	in.Evaluators, err = w.askEvaluators(ctx)
+	if err != nil {
+		return in, err
+	}
+
+	return in, nil
+}
+
+func variantMessages(v playgroundWizardVariant) []playgroundRunMessage {
+	msgs := []playgroundRunMessage{}
+
+	if strings.TrimSpace(v.systemPrompt) != "" {
+		msgs = append(msgs, playgroundRunMessage{Role: "SYSTEM", Content: v.systemPrompt})
+	}
+
+	return append(msgs, playgroundRunMessage{Role: "USER", Content: v.userPrompt})
+}
+
+// loadProviders reads the saved providers. typesKnown is false when the API key cannot read the
+// provider type: the providers are still listed, but their models cannot be.
+func (w *playgroundWizard) loadProviders(ctx context.Context) ([]playgroundProvider, bool, error) {
+	providers, err := listPlaygroundProviders(ctx, w.graph, w.accountID)
+	if err == nil {
+		return providers, true, nil
+	}
+
+	providers, namesErr := listPlaygroundProviderNames(ctx, w.graph, w.accountID)
+	if namesErr != nil {
+		return nil, false, namesErr
+	}
+
+	w.say("Note: your API key cannot read the type of a provider yet, so the model list is not available. You will type the model id.")
+
+	return providers, false, nil
+}
+
+func (w *playgroundWizard) askVariant(ctx context.Context, providers []playgroundProvider, typesKnown bool, used []string, prev *playgroundWizardVariant) (playgroundWizardVariant, error) {
+	var v playgroundWizardVariant
+
+	n := len(used) + 1
+	w.say("\n--- Variant %d ---", n)
+
+	name, err := w.prompt.Input("Variant name", nextPlaygroundVariantName(used), func(s string) error {
+		return validatePlaygroundVariantName(s, used)
+	})
+	if err != nil {
+		return v, err
+	}
+
+	v.name = strings.TrimSpace(name)
+
+	if prev != nil {
+		label := fmt.Sprintf("Reuse the model of %q (%s, %s)", prev.name, prev.provider.Name, prev.modelID)
+
+		choice, err := w.prompt.Select("Model", []string{label, "Choose a different provider and model"}, 0)
+		if err != nil {
+			return v, err
+		}
+
+		if choice == 0 {
+			v.provider, v.modelID, v.modelParams = prev.provider, prev.modelID, prev.modelParams
+		}
+	}
+
+	if v.modelID == "" {
+		if err := w.askModel(ctx, &v, providers, typesKnown); err != nil {
+			return v, err
+		}
+	}
+
+	if v.systemPrompt, err = w.askPrompt("System prompt (optional, leave empty to skip)", "system prompt", prevSystem(prev), false); err != nil {
+		return v, err
+	}
+
+	if v.userPrompt, err = w.askPrompt("User prompt", "user prompt", prevUser(prev), true); err != nil {
+		return v, err
+	}
+
+	return v, nil
+}
+
+func prevSystem(p *playgroundWizardVariant) string {
+	if p == nil {
+		return ""
+	}
+
+	return p.systemPrompt
+}
+
+func prevUser(p *playgroundWizardVariant) string {
+	if p == nil {
+		return ""
+	}
+
+	return p.userPrompt
+}
+
+func (w *playgroundWizard) askModel(ctx context.Context, v *playgroundWizardVariant, providers []playgroundProvider, typesKnown bool) error {
+	options := make([]string, len(providers))
+
+	for i, p := range providers {
+		options[i] = p.Name
+		if p.Type != "" {
+			options[i] = fmt.Sprintf("%s (%s)", p.Name, p.Type)
+		}
+	}
+
+	idx, err := w.prompt.Select("Model provider", options, 0)
+	if err != nil {
+		return err
+	}
+
+	v.provider = providers[idx]
+
+	if typesKnown && v.provider.Type != "" {
+		models, err := listModelsForProviderType(ctx, w.graph, v.provider.Type)
+
+		switch {
+		case err != nil:
+			w.say("Note: the models of %s could not be read (%v). You will type the model id.", v.provider.Type, err)
+		case len(models) == 0:
+			w.say("Note: no models were found for %s. You will type the model id.", v.provider.Type)
+		default:
+			labels := make([]string, len(models))
+			for i, m := range models {
+				labels[i] = m.ModelID
+				if m.Name != "" && m.Name != m.ModelID {
+					labels[i] = fmt.Sprintf("%s (%s)", m.ModelID, m.Name)
+				}
+			}
+
+			mi, err := w.prompt.Select("Model", labels, 0)
+			if err != nil {
+				return err
+			}
+
+			v.modelID = models[mi].ModelID
+			v.modelParams = defaultModelParams(models[mi])
+
+			return nil
+		}
+	}
+
+	id, err := w.prompt.Input("Model id (for example gpt-4o)", "", func(s string) error {
+		if strings.TrimSpace(s) == "" {
+			return errors.New("model id is required")
+		}
+
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	v.modelID = strings.TrimSpace(id)
+	v.modelParams = []playgroundRunKV{
+		{Key: "maxCompletionTokens", Value: playgroundDefaultMaxCompletionTokens},
+		{Key: "temperature", Value: playgroundDefaultTemperature},
+	}
+
+	return nil
+}
+
+// defaultModelParams sends the default of every parameter the model lists.
+func defaultModelParams(m playgroundModel) []playgroundRunKV {
+	out := []playgroundRunKV{}
+
+	for _, p := range m.Parameters {
+		if strings.TrimSpace(p.DefaultValue) != "" {
+			out = append(out, playgroundRunKV{Key: p.Key, Value: p.DefaultValue})
+		}
+	}
+
+	return out
+}
+
+// askPrompt asks for a prompt, offering to reuse the one of the previous variant.
+func (w *playgroundWizard) askPrompt(message, what, previous string, required bool) (string, error) {
+	if strings.TrimSpace(previous) != "" {
+		choice, err := w.prompt.Select(strings.ToUpper(what[:1])+what[1:],
+			[]string{fmt.Sprintf("Reuse the previous %s: %q", what, previewPrompt(previous)), "Type a new one"}, 0)
+		if err != nil {
+			return "", err
+		}
+
+		if choice == 0 {
+			return previous, nil
+		}
+	}
+
+	for {
+		text, err := w.prompt.Multiline(message)
+		if err != nil {
+			return "", err
+		}
+
+		if strings.TrimSpace(text) == "" && required {
+			w.say("The %s cannot be empty.", what)
+
+			continue
+		}
+
+		if utf8.RuneCountInString(text) > playgroundMaxBlockChars {
+			w.say("The %s is longer than %d characters.", what, playgroundMaxBlockChars)
+
+			continue
+		}
+
+		return strings.TrimSpace(text), nil
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Dataset, inputs and evaluators
+// ---------------------------------------------------------------------------
+
+type playgroundDatasetExample struct {
+	DatasetEntityGuid    string   `json:"datasetEntityGuid"`
+	DatasetEntityVersion string   `json:"datasetEntityVersion,omitempty"`
+	Rows                 []string `json:"rows"`
+}
+
+func (w *playgroundWizard) askDataset() (*playgroundRunDataset, error) {
+	use, err := w.prompt.Confirm("Do you want to use a dataset?", false)
+	if err != nil || !use {
+		return nil, err
+	}
+
+	example, _ := json.MarshalIndent(playgroundDatasetExample{
+		DatasetEntityGuid:    "<the dataset's entity id>",
+		DatasetEntityVersion: "<the version of the dataset, optional>",
+		Rows:                 []string{"<id of a row to use>"},
+	}, "", "  ")
+
+	f, err := os.OpenFile(w.datasetFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+
+	switch {
+	case err == nil:
+		_, werr := f.Write(append(example, '\n'))
+		cerr := f.Close()
+
+		if err := errors.Join(werr, cerr); err != nil {
+			return nil, fmt.Errorf("failed to write %s: %w", w.datasetFile, err)
+		}
+
+		w.say("\nI wrote an example dataset file to %s:\n\n%s\n", w.datasetFile, example)
+		w.say("Edit it with your dataset's entity id and the ids of the rows to use. Find datasets with: newrelic aimonitoring dataset search")
+	case errors.Is(err, os.ErrExist):
+		w.say("\n%s already exists. It will be used as it is.", w.datasetFile)
+	default:
+		return nil, fmt.Errorf("failed to write %s: %w", w.datasetFile, err)
+	}
+
+	for {
+		ready, err := w.prompt.Confirm(fmt.Sprintf("Have you edited and saved %s?", w.datasetFile), true)
+		if err != nil {
+			return nil, err
+		}
+
+		if !ready {
+			w.say("Continuing without a dataset.")
+
+			return nil, nil
+		}
+
+		ds, problem := readPlaygroundDatasetFile(w.datasetFile)
+		if problem == "" {
+			return ds, nil
+		}
+
+		w.say("%s: %s", w.datasetFile, problem)
+	}
+}
+
+// readPlaygroundDatasetFile reads the dataset file; the second result is what is wrong with it, if anything.
+func readPlaygroundDatasetFile(path string) (*playgroundRunDataset, string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Sprintf("cannot be read: %v", err)
+	}
+
+	var ex playgroundDatasetExample
+
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(&ex); err != nil {
+		return nil, fmt.Sprintf("is not valid: %v", err)
+	}
+
+	isPlaceholder := func(s string) bool { return strings.HasPrefix(strings.TrimSpace(s), "<") }
+
+	if strings.TrimSpace(ex.DatasetEntityGuid) == "" || isPlaceholder(ex.DatasetEntityGuid) {
+		return nil, "datasetEntityGuid still has to be filled in"
+	}
+
+	rows := []string{}
+
+	for _, r := range ex.Rows {
+		if strings.TrimSpace(r) != "" && !isPlaceholder(r) {
+			rows = append(rows, strings.TrimSpace(r))
+		}
+	}
+
+	if len(rows) == 0 {
+		return nil, "rows needs at least one row id"
+	}
+
+	version := strings.TrimSpace(ex.DatasetEntityVersion)
+	if isPlaceholder(version) {
+		version = ""
+	}
+
+	return &playgroundRunDataset{DatasetEntityGuid: strings.TrimSpace(ex.DatasetEntityGuid), DatasetEntityVersion: version, Rows: rows}, ""
+}
+
+// askInputs asks for a value for every {{placeholder}} the prompts use, when there is no dataset to give them.
+func (w *playgroundWizard) askInputs(variations []playgroundRunVariation) ([]playgroundRunInputRow, error) {
+	seen := map[string]bool{}
+	names := []string{}
+
+	for _, v := range variations {
+		for _, m := range v.Messages {
+			for _, match := range playgroundVariablePattern.FindAllStringSubmatch(m.Content, -1) {
+				if !seen[match[1]] {
+					seen[match[1]] = true
+					names = append(names, match[1])
+				}
+			}
+		}
+	}
+
+	if len(names) == 0 {
+		return nil, nil
+	}
+
+	sort.Strings(names)
+	w.say("\nYour prompts use placeholders. Enter a value for each one.")
+
+	row := playgroundRunInputRow{InputID: "input_1", Values: []playgroundRunVariable{}}
+
+	for _, name := range names {
+		val, err := w.prompt.Input(fmt.Sprintf("Value for {{%s}}", name), "", func(s string) error {
+			if strings.TrimSpace(s) == "" {
+				return errors.New("a value is required")
+			}
+
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		row.Values = append(row.Values, playgroundRunVariable{Name: name, Value: val})
+	}
+
+	return []playgroundRunInputRow{row}, nil
+}
+
+func (w *playgroundWizard) askEvaluators(ctx context.Context) ([]string, error) {
+	use, err := w.prompt.Confirm("Do you want to add evaluators?", false)
+	if err != nil || !use {
+		return nil, err
+	}
+
+	all, err := listPlaygroundEvaluators(ctx, w.graph, w.accountID)
+	if err != nil {
+		return nil, err
+	}
+
+	// An evaluator the playground UI greys out as "coming soon" cannot be used yet.
+	usable := []playgroundEvaluator{}
+
+	for _, e := range all {
+		if e.Status != playgroundEvaluatorComingSoon {
+			usable = append(usable, e)
+		}
+	}
+
+	if len(usable) == 0 {
+		w.say("The account has no evaluators.")
+
+		return nil, nil
+	}
+
+	labels := make([]string, len(usable))
+	for i, e := range usable {
+		labels[i] = fmt.Sprintf("%s (%s)", e.Name, e.Type)
+	}
+
+	picked, err := w.prompt.MultiSelect("Evaluators (space to select, Enter to confirm)", labels)
+	if err != nil {
+		return nil, err
+	}
+
+	ids := []string{}
+	for _, i := range picked {
+		ids = append(ids, usable[i].ID)
+	}
+
+	return ids, nil
+}
+
+// playgroundRunSummary describes the run so the user can check it before it starts.
+func playgroundRunSummary(in playgroundRunInput) string {
+	var b strings.Builder
+
+	b.WriteString("\n--- Run summary ---\n")
+
+	for _, v := range in.Variations {
+		fmt.Fprintf(&b, "  %s: model %s\n", v.LabelName, v.ModelID)
+	}
+
+	switch {
+	case in.Dataset != nil:
+		fmt.Fprintf(&b, "  dataset: %s (%d rows)\n", in.Dataset.DatasetEntityGuid, len(in.Dataset.Rows))
+	case len(in.Inputs) > 0:
+		fmt.Fprintf(&b, "  inputs: %d\n", len(in.Inputs))
+	}
+
+	fmt.Fprintf(&b, "  evaluators: %d\n", len(in.Evaluators))
+
+	return b.String()
+}
