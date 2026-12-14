@@ -1,6 +1,6 @@
 module github.com/newrelic/newrelic-cli/tools
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/caarlos0/svu v1.9.0
