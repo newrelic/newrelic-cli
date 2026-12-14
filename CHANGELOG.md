@@ -1,3 +1,8 @@
+<a name="v0.117.9"></a>
+## [v0.117.9] - 2026-12-14
+### Bug Fixes
+- **security:** bump Go to 1.26.12, golang.org/x/net to 0.65.0 and release tooling deps ([#2044](https://github.com/newrelic/newrelic-cli/issues/2044))
+
 <a name="v0.117.8"></a>
 ## [v0.117.8] - 2026-12-10
 ### Bug Fixes
@@ -3045,7 +3050,8 @@
 - **profile:** Add listing of profiles to command
 - **profile:** Enable reading of profiles and use Region/APIKey from default profile
 
-[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.8...HEAD
+[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.9...HEAD
+[v0.117.9]: https://github.com/newrelic/newrelic-cli/compare/v0.117.8...v0.117.9
 [v0.117.8]: https://github.com/newrelic/newrelic-cli/compare/v0.117.7...v0.117.8
 [v0.117.7]: https://github.com/newrelic/newrelic-cli/compare/v0.117.6...v0.117.7
 [v0.117.6]: https://github.com/newrelic/newrelic-cli/compare/v0.117.5...v0.117.6
