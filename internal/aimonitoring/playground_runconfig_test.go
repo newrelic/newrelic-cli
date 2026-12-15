@@ -4,6 +4,8 @@ package aimonitoring
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -164,4 +166,144 @@ func TestParsePlaygroundRunConfig(t *testing.T) {
 func TestClosest(t *testing.T) {
 	assert.Equal(t, "Toxicity", closest("toxicty", []string{"Toxicity", "Bias"}))
 	assert.Equal(t, "", closest("qqqqqqqq", []string{"Toxicity", "Bias"}))
+}
+
+// ---------------------------------------------------------------------------
+// Datasets in the run config, and the saved templates
+// ---------------------------------------------------------------------------
+
+func writeFile(t *testing.T, name, content string) string {
+	t.Helper()
+
+	p := filepath.Join(t.TempDir(), name)
+	require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
+
+	return p
+}
+
+func TestRunConfigWithADatasetFile(t *testing.T) {
+	ds := writeFile(t, "ds.json", `{"datasetEntityGuid":"DS-1","datasetEntityVersion":"2","rows":["r1","r2"]}`)
+
+	cfg := goodConfig(t)
+	cfg.Inputs = nil
+	cfg.DatasetFile = ds
+
+	in, err := buildPlaygroundRunInput(cfg, "run.json", cfgProviders, cfgEvaluators)
+	require.NoError(t, err, "the placeholders get their values from the dataset, so no inputs are needed")
+	assert.Equal(t, &playgroundRunDataset{DatasetEntityGuid: "DS-1", DatasetEntityVersion: "2", Rows: []string{"r1", "r2"}}, in.Dataset)
+	assert.NoError(t, validatePlaygroundRunInput(normalizePlaygroundRunInput(in)))
+}
+
+func TestRunConfigWithAnInlineDataset(t *testing.T) {
+	cfg := goodConfig(t)
+	cfg.Inputs = nil
+	cfg.Dataset = &playgroundDatasetExample{DatasetEntityGuid: "DS-1", Rows: []string{"r1"}}
+
+	in, err := buildPlaygroundRunInput(cfg, "run.json", cfgProviders, cfgEvaluators)
+	require.NoError(t, err)
+	assert.Equal(t, "DS-1", in.Dataset.DatasetEntityGuid)
+}
+
+func TestRunConfigDatasetProblemsAreListedWithTheRestAndTheFileName(t *testing.T) {
+	ds := writeFile(t, "ds.json", string(playgroundDatasetExampleJSON()))
+
+	cfg := goodConfig(t)
+	cfg.Variants[0].Model.ID = ""
+	cfg.DatasetFile = ds
+
+	_, err := buildPlaygroundRunInput(cfg, "run.json", cfgProviders, cfgEvaluators)
+	text := err.Error()
+
+	assert.Contains(t, text, "variants[0].model.id: is required", "the run problems are listed too")
+	assert.Contains(t, text, "datasetFile: "+ds+": datasetEntityGuid still has the example text")
+	assert.Contains(t, text, "datasetFile: "+ds+": rows[0] still has the example text")
+}
+
+func TestRunConfigDatasetFileCannotBeRead(t *testing.T) {
+	cfg := goodConfig(t)
+	cfg.DatasetFile = "/nonexistent/ds.json"
+
+	_, err := buildPlaygroundRunInput(cfg, "run.json", cfgProviders, cfgEvaluators)
+	assert.Contains(t, err.Error(), "datasetFile: /nonexistent/ds.json: cannot be read")
+}
+
+func TestRunConfigDatasetAndDatasetFileTogether(t *testing.T) {
+	cfg := goodConfig(t)
+	cfg.Dataset = &playgroundDatasetExample{DatasetEntityGuid: "x", Rows: []string{"1"}}
+	cfg.DatasetFile = "ds.json"
+
+	_, err := buildPlaygroundRunInput(cfg, "run.json", cfgProviders, cfgEvaluators)
+	assert.Contains(t, err.Error(), "dataset: use either dataset or datasetFile, not both")
+}
+
+func TestAnEmptyDatasetFileMeansNoDataset(t *testing.T) {
+	cfg := goodConfig(t)
+	assert.Equal(t, "", cfg.DatasetFile, "the template has an empty datasetFile")
+
+	in, err := buildPlaygroundRunInput(cfg, "run.json", cfgProviders, cfgEvaluators)
+	require.NoError(t, err)
+	assert.Nil(t, in.Dataset)
+}
+
+func TestSavePlaygroundRunTemplate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "my-run.json")
+
+	got, next, err := savePlaygroundTemplate(path, false)
+	require.NoError(t, err)
+	assert.Equal(t, path, got)
+	assert.Contains(t, next, "--file "+path+" --dry-run")
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, playgroundRunConfigExample, string(data))
+	assert.True(t, isPlaygroundRunConfig(data), "the saved file is a run config")
+
+	_, err = parsePlaygroundRunConfig(data)
+	require.NoError(t, err, "the template can be read back, with its datasetFile entry")
+
+	info, _ := os.Stat(path)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+	_, _, err = savePlaygroundTemplate(path, false)
+	assert.ErrorContains(t, err, "already exists", "a saved file is never overwritten")
+}
+
+func TestSavePlaygroundDatasetTemplate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ds.json")
+
+	_, next, err := savePlaygroundTemplate(path, true)
+	require.NoError(t, err)
+	assert.Contains(t, next, `"datasetFile"`)
+
+	_, problems := readPlaygroundDatasetFile(path)
+	assert.NotEmpty(t, problems, "an unedited template is rejected")
+
+	data, _ := os.ReadFile(path)
+	assert.Contains(t, string(data), "<the dataset's entity id>")
+	assert.NotContains(t, string(data), "\\u003c")
+}
+
+func TestTemplateDefaultNames(t *testing.T) {
+	dir := t.TempDir()
+	cwd, _ := os.Getwd()
+
+	require.NoError(t, os.Chdir(dir))
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+
+	p, _, err := savePlaygroundTemplate("", false)
+	require.NoError(t, err)
+	assert.Equal(t, "playground-run.json", p)
+
+	p, _, err = savePlaygroundTemplate("", true)
+	require.NoError(t, err)
+	assert.Equal(t, "playground-dataset.json", p)
+}
+
+func TestARunConfigMayHoldItsDatasetInYAML(t *testing.T) {
+	y := "schemaVersion: 1\nvariants:\n- label: A\n  model: {provider: p, id: m}\n  messages:\n  - {role: user, content: hi}\ndataset:\n  datasetEntityGuid: DS\n  rows: [r1]\n"
+
+	cfg, err := parsePlaygroundRunConfig([]byte(y))
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Dataset)
+	assert.Equal(t, "DS", cfg.Dataset.DatasetEntityGuid)
 }

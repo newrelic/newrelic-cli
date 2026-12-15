@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,6 +25,11 @@ type playgroundRunConfig struct {
 	Variants      []playgroundConfigVariant `json:"variants" yaml:"variants"`
 	Inputs        []playgroundConfigInput   `json:"inputs" yaml:"inputs"`
 	Evaluators    []string                  `json:"evaluators" yaml:"evaluators"`
+
+	// Dataset is the dataset, written in the config. DatasetFile is the path of a dataset file
+	// instead (see "run --dataset-json"). An empty path means no dataset.
+	Dataset     *playgroundDatasetExample `json:"dataset,omitempty" yaml:"dataset,omitempty"`
+	DatasetFile string                    `json:"datasetFile" yaml:"datasetFile"`
 }
 
 type playgroundConfigVariant struct {
@@ -48,7 +55,8 @@ type playgroundConfigInput struct {
 	Context        string            `json:"context" yaml:"context"`
 }
 
-// playgroundRunConfigExample is what "run --example" prints.
+// playgroundRunConfigExample is what "run --example" prints and "run --json" saves.
+// datasetFile is the path of a dataset file ("run --dataset-json" writes one); empty means no dataset.
 const playgroundRunConfigExample = `{
   "schemaVersion": 1,
   "variants": [
@@ -68,7 +76,8 @@ const playgroundRunConfigExample = `{
       "expectedOutput": "REFUND_APPROVED"
     }
   ],
-  "evaluators": ["TOXICITY", "my-custom-evaluator"]
+  "evaluators": ["TOXICITY", "my-custom-evaluator"],
+  "datasetFile": ""
 }
 `
 
@@ -289,9 +298,9 @@ func resolveEvaluator(want string, all []playgroundEvaluator) (string, string) {
 			names = append(names, e.Name)
 		}
 
-		text := fmt.Sprintf("evaluator %q not found", want)
+		text := fmt.Sprintf("evaluator %q not found.", want)
 		if c := closest(w, names); c != "" {
-			text += fmt.Sprintf(". Did you mean %q?", c)
+			text += fmt.Sprintf(" Did you mean %q?", c)
 		}
 
 		return "", text + " List them with: newrelic aimonitoring playground evaluators"
@@ -330,12 +339,36 @@ func buildPlaygroundRunInput(cfg playgroundRunConfig, file string, providers []p
 		add("inputs", "a run can have at most %d inputs, the config has %d", playgroundMaxInputs, len(cfg.Inputs))
 	}
 
+	hasDataset := cfg.Dataset != nil || strings.TrimSpace(cfg.DatasetFile) != ""
+	datasetFile := strings.TrimSpace(cfg.DatasetFile)
+
+	var dataset *playgroundRunDataset
+
+	switch {
+	case cfg.Dataset != nil && datasetFile != "":
+		add("dataset", "use either dataset or datasetFile, not both")
+	case cfg.Dataset != nil:
+		var found []string
+
+		dataset, found = checkPlaygroundDataset(*cfg.Dataset)
+		for _, f := range found {
+			add("dataset", "%s", f)
+		}
+	case datasetFile != "":
+		var found []string
+
+		dataset, found = readPlaygroundDatasetFile(datasetFile)
+		for _, f := range found {
+			add("datasetFile", "%s: %s", datasetFile, f)
+		}
+	}
+
 	providerNames := make([]string, len(providers))
 	for i, p := range providers {
 		providerNames[i] = p.Name
 	}
 
-	out := playgroundRunInput{}
+	out := playgroundRunInput{Dataset: dataset}
 	used := map[string]bool{}
 
 	for i, v := range cfg.Variants {
@@ -419,6 +452,11 @@ func buildPlaygroundRunInput(cfg playgroundRunConfig, file string, providers []p
 			for _, match := range playgroundVariablePattern.FindAllStringSubmatch(m.Content, -1) {
 				used[match[1]] = true
 
+				// A dataset gives the values of the placeholders, so inputs are only checked without one.
+				if hasDataset && len(cfg.Inputs) == 0 {
+					continue
+				}
+
 				for k, in := range cfg.Inputs {
 					if _, ok := in.Values[match[1]]; !ok {
 						add(mat+".content", "uses {{%s}} but inputs[%d].values has no %q", match[1], k, match[1])
@@ -426,7 +464,7 @@ func buildPlaygroundRunInput(cfg playgroundRunConfig, file string, providers []p
 				}
 
 				if len(cfg.Inputs) == 0 {
-					add(mat+".content", "uses {{%s}} but the config has no inputs", match[1])
+					add(mat+".content", "uses {{%s}} but the config has no inputs or dataset", match[1])
 				}
 			}
 
@@ -488,4 +526,57 @@ func loadPlaygroundRunInput(ctx context.Context, graph playgroundGraphFunc, acco
 	}
 
 	return buildPlaygroundRunInput(cfg, file, providers, evaluators)
+}
+
+// writeNewPrivateFile writes a file that only the owner can read (it can hold prompts). It never replaces a file.
+func writeNewPrivateFile(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("%s already exists: remove it or choose another --output-file", path)
+		}
+
+		return fmt.Errorf("failed to create %s: %w", path, err)
+	}
+
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		os.Remove(path)
+
+		return fmt.Errorf("failed to write %s: %w", path, err)
+	}
+
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("failed to write %s: %w", path, err)
+	}
+
+	return nil
+}
+
+// savePlaygroundTemplate writes the run config template, or with dataset the dataset template, to path
+// (a default name when empty) and returns the path and what to do next.
+func savePlaygroundTemplate(path string, dataset bool) (string, string, error) {
+	data := []byte(playgroundRunConfigExample)
+	next := "Edit it, then check it with:\n  newrelic aimonitoring playground run --file %s --dry-run\nand start the run with:\n  newrelic aimonitoring playground run --file %s"
+
+	if dataset {
+		data = playgroundDatasetExampleJSON()
+		next = "Fill it in, then put its name in the \"datasetFile\" entry of your run file (%[1]s)."
+
+		if path == "" {
+			path = playgroundDatasetExampleFile
+		}
+	} else if path == "" {
+		path = playgroundRunSaveFile
+	}
+
+	if err := writeNewPrivateFile(path, data); err != nil {
+		return "", "", err
+	}
+
+	if dataset {
+		return path, fmt.Sprintf(next, path), nil
+	}
+
+	return path, fmt.Sprintf(next, path, path), nil
 }

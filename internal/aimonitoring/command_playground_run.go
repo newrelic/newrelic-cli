@@ -25,6 +25,10 @@ var (
 	playgroundRunTimeout string
 	playgroundRunDryRun  bool
 	playgroundRunExample bool
+
+	playgroundRunJSON        bool
+	playgroundRunDatasetJSON bool
+	playgroundRunOutputFile  string
 )
 
 var cmdPlaygroundRun = &cobra.Command{
@@ -38,6 +42,11 @@ the model provider, the model, the system prompt and the user prompt of each
 variant (a later variant can reuse the model and prompts of the previous one),
 then optionally a dataset and the evaluators. With --file it reads the run from
 a JSON or YAML file instead.
+
+To work from a file: "run --json" saves a run template (playground-run.json), edit it, check it with
+--dry-run and start it with --file. A dataset goes in its own file: "run --dataset-json"
+saves a template (playground-dataset.json) and the run file points to it with "datasetFile".
+Before anything starts, the files are checked and every problem is listed with its place.
 
 From a file: the command finds (or creates) your playground entity, starts the run and
 prints its run id. The file has the same shape as the output of "playground config", so a past
@@ -65,12 +74,33 @@ Exit codes:
   2  --timeout passed before the run finished; partial results are printed
 `,
 	Example: `newrelic aimonitoring playground run
+newrelic aimonitoring playground run --json
+newrelic aimonitoring playground run --dataset-json
+newrelic aimonitoring playground run --file playground-run.json --dry-run
 newrelic aimonitoring playground run --file run.yaml
 newrelic aimonitoring playground run --file run.yaml --wait --timeout 5m
 newrelic aimonitoring playground run --file run.yaml --dry-run`,
 	Args:   cobra.NoArgs,
 	PreRun: client.RequireClient,
 	Run: func(cmd *cobra.Command, args []string) {
+		if playgroundRunJSON || playgroundRunDatasetJSON {
+			if playgroundRunJSON && playgroundRunDatasetJSON {
+				utils.LogIfFatal(errors.New("use --json or --dataset-json, not both"))
+			}
+
+			if playgroundRunFile != "" {
+				utils.LogIfFatal(errors.New("--json and --dataset-json write a template file; they cannot be combined with --file"))
+			}
+
+			path, next, err := savePlaygroundTemplate(playgroundRunOutputFile, playgroundRunDatasetJSON)
+			utils.LogIfFatal(err)
+
+			log.Infof("saved %s", path)
+			fmt.Fprintln(os.Stderr, next)
+
+			return
+		}
+
 		if playgroundRunExample {
 			fmt.Print(playgroundRunConfigExample)
 
@@ -234,6 +264,9 @@ func init() {
 	cmdPlayground.AddCommand(cmdPlaygroundRun)
 
 	cmdPlaygroundRun.Flags().StringVar(&playgroundRunFile, "file", "", "the JSON or YAML file with the run config, or - for standard input")
+	cmdPlaygroundRun.Flags().BoolVar(&playgroundRunJSON, "json", false, "save a run template as a JSON file to edit, instead of starting a run")
+	cmdPlaygroundRun.Flags().BoolVar(&playgroundRunDatasetJSON, "dataset-json", false, "save a dataset template as a JSON file to edit, instead of starting a run")
+	cmdPlaygroundRun.Flags().StringVar(&playgroundRunOutputFile, "output-file", "", "with --json or --dataset-json, the file to write (default playground-run.json or playground-dataset.json)")
 	cmdPlaygroundRun.Flags().BoolVar(&playgroundRunExample, "example", false, "print a correct run config and exit")
 	cmdPlaygroundRun.Flags().BoolVar(&playgroundRunWait, "wait", false, "poll until the run has finished and print its results")
 	cmdPlaygroundRun.Flags().StringVar(&playgroundRunTimeout, "timeout", playgroundDefaultTimeout.String(), "with --wait, how long to wait before giving up, such as 90s or 3m")

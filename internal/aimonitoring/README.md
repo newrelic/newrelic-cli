@@ -392,9 +392,30 @@ Without `--file` the command asks for everything in the terminal, one question a
 
 Then read the answers with `playground results --run-id <runId>`.
 
-With `--file` the run is read from a JSON or YAML file instead. Either the run config below (`schemaVersion: 1`, names a person would write) or the run input printed by `playground config`.
+**From a JSON file.** Save a template, edit it, check it and start it:
 
-**Flags:** `--file` (`-` for standard input), `--example`, `--wait`, `--timeout` (default `3m`, only used with `--wait`), `--dry-run`.
+```bash
+newrelic aimonitoring playground run --json                      # saves playground-run.json
+# edit playground-run.json
+newrelic aimonitoring playground run --file playground-run.json --dry-run   # checks it, starts nothing
+newrelic aimonitoring playground run --file playground-run.json             # starts the run
+```
+
+The file names things the way a person does: a saved provider by its name, evaluators by name (or id), `params` as numbers, and the `{{placeholders}}` values under `inputs`. Before anything starts, **every problem is listed together with its place** and, for a name that is almost right, a "did you mean":
+
+```
+Error: the run config has 2 problems (playground-run.json):
+  variants[0].model.provider: provider "my-openai" not found. You have 93 providers, the closest are: "OpenAI", "OpenAi", ... Did you mean "OpenAI"?
+  evaluators[1]: evaluator "my-custom-evaluator" not found. List them with: newrelic aimonitoring playground evaluators
+```
+
+**A dataset** goes in its own file. `run --dataset-json` saves `playground-dataset.json` (an example to fill in: the dataset's entity id, an optional version and the row ids), and the `datasetFile` entry of the run file names it. The dataset can also be written in the run file as a `dataset` entry. A dataset gives the values of the `{{placeholders}}`, so `inputs` can then be left out. A problem in the dataset (an example text left in, a missing id, no rows, a file that cannot be read) is listed with the file name, together with the problems of the run file. The dataset's entity id and row ids are not checked against the account.
+
+`--json` and `--dataset-json` never overwrite a file; use `--output-file` for another name. The files can hold prompts, so only the owner can read them.
+
+Instead of the JSON file above, `--file` also takes a YAML file, or the run input printed by `playground config`.
+
+**Flags:** `--file` (`-` for standard input), `--json`, `--dataset-json`, `--output-file`, `--example`, `--wait`, `--timeout` (default `3m`, only used with `--wait`), `--dry-run`.
 
 ```bash
 # answer the questions

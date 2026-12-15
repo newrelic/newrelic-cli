@@ -451,9 +451,9 @@ func (w *playgroundWizard) askPrompt(message, what, previous string, required bo
 // ---------------------------------------------------------------------------
 
 type playgroundDatasetExample struct {
-	DatasetEntityGuid    string   `json:"datasetEntityGuid"`
-	DatasetEntityVersion string   `json:"datasetEntityVersion,omitempty"`
-	Rows                 []string `json:"rows"`
+	DatasetEntityGuid    string   `json:"datasetEntityGuid" yaml:"datasetEntityGuid"`
+	DatasetEntityVersion string   `json:"datasetEntityVersion,omitempty" yaml:"datasetEntityVersion,omitempty"`
+	Rows                 []string `json:"rows" yaml:"rows"`
 }
 
 func (w *playgroundWizard) askDataset() (*playgroundRunDataset, error) {
@@ -462,25 +462,13 @@ func (w *playgroundWizard) askDataset() (*playgroundRunDataset, error) {
 		return nil, err
 	}
 
-	var buf bytes.Buffer
-
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false) // keep < and > readable in the example
-	enc.SetIndent("", "  ")
-
-	_ = enc.Encode(playgroundDatasetExample{
-		DatasetEntityGuid:    "<the dataset's entity id>",
-		DatasetEntityVersion: "<the version of the dataset, optional>",
-		Rows:                 []string{"<id of a row to use>"},
-	})
-
-	example := bytes.TrimRight(buf.Bytes(), "\n")
+	example := bytes.TrimRight(playgroundDatasetExampleJSON(), "\n")
 
 	f, err := os.OpenFile(w.datasetFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 
 	switch {
 	case err == nil:
-		_, werr := f.Write(append(example, '\n'))
+		_, werr := f.Write(append(append([]byte{}, example...), '\n'))
 		cerr := f.Close()
 
 		if err := errors.Join(werr, cerr); err != nil {
@@ -507,55 +495,96 @@ func (w *playgroundWizard) askDataset() (*playgroundRunDataset, error) {
 			return nil, nil
 		}
 
-		ds, problem := readPlaygroundDatasetFile(w.datasetFile)
-		if problem == "" {
+		ds, problems := readPlaygroundDatasetFile(w.datasetFile)
+		if len(problems) == 0 {
 			return ds, nil
 		}
 
-		w.say("%s: %s", w.datasetFile, problem)
+		for _, problem := range problems {
+			w.say("%s: %s", w.datasetFile, problem)
+		}
 	}
 }
 
-// readPlaygroundDatasetFile reads the dataset file; the second result is what is wrong with it, if anything.
-func readPlaygroundDatasetFile(path string) (*playgroundRunDataset, string) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Sprintf("cannot be read: %v", err)
+// playgroundDatasetExampleJSON is the example dataset file, with its values to be replaced marked by < >.
+func playgroundDatasetExampleJSON() []byte {
+	var buf bytes.Buffer
+
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false) // keep < and > readable in the example
+	enc.SetIndent("", "  ")
+
+	_ = enc.Encode(playgroundDatasetExample{
+		DatasetEntityGuid:    "<the dataset's entity id>",
+		DatasetEntityVersion: "<the version of the dataset, or remove this line>",
+		Rows:                 []string{"<id of a row to use>"},
+	})
+
+	return buf.Bytes()
+}
+
+func isPlaygroundPlaceholder(s string) bool { return strings.HasPrefix(strings.TrimSpace(s), "<") }
+
+// checkPlaygroundDataset checks a dataset and returns every problem found, each as text for
+// "<where>: <problem>". The dataset is nil when there are problems.
+func checkPlaygroundDataset(ex playgroundDatasetExample) (*playgroundRunDataset, []string) {
+	var problems []string
+
+	guid := strings.TrimSpace(ex.DatasetEntityGuid)
+
+	switch {
+	case guid == "":
+		problems = append(problems, "datasetEntityGuid is required")
+	case isPlaygroundPlaceholder(guid):
+		problems = append(problems, "datasetEntityGuid still has the example text: use the dataset's entity id (find it with: newrelic aimonitoring dataset search)")
 	}
 
-	var ex playgroundDatasetExample
-
-	dec := json.NewDecoder(strings.NewReader(string(data)))
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(&ex); err != nil {
-		return nil, fmt.Sprintf("is not valid: %v", err)
-	}
-
-	isPlaceholder := func(s string) bool { return strings.HasPrefix(strings.TrimSpace(s), "<") }
-
-	if strings.TrimSpace(ex.DatasetEntityGuid) == "" || isPlaceholder(ex.DatasetEntityGuid) {
-		return nil, "datasetEntityGuid still has to be filled in"
+	version := strings.TrimSpace(ex.DatasetEntityVersion)
+	if isPlaygroundPlaceholder(version) {
+		problems = append(problems, "datasetEntityVersion still has the example text: use the dataset's version, or remove the line")
 	}
 
 	rows := []string{}
 
-	for _, r := range ex.Rows {
-		if strings.TrimSpace(r) != "" && !isPlaceholder(r) {
-			rows = append(rows, strings.TrimSpace(r))
+	if len(ex.Rows) == 0 {
+		problems = append(problems, "rows needs at least one row id")
+	}
+
+	for i, r := range ex.Rows {
+		switch row := strings.TrimSpace(r); {
+		case row == "":
+			problems = append(problems, fmt.Sprintf("rows[%d] is empty", i))
+		case isPlaygroundPlaceholder(row):
+			problems = append(problems, fmt.Sprintf("rows[%d] still has the example text: use the id of a row", i))
+		default:
+			rows = append(rows, row)
 		}
 	}
 
-	if len(rows) == 0 {
-		return nil, "rows needs at least one row id"
+	if len(problems) > 0 {
+		return nil, problems
 	}
 
-	version := strings.TrimSpace(ex.DatasetEntityVersion)
-	if isPlaceholder(version) {
-		version = ""
+	return &playgroundRunDataset{DatasetEntityGuid: guid, DatasetEntityVersion: version, Rows: rows}, nil
+}
+
+// readPlaygroundDatasetFile reads a dataset file and checks it. The second result lists everything that is wrong with it.
+func readPlaygroundDatasetFile(path string) (*playgroundRunDataset, []string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, []string{fmt.Sprintf("cannot be read: %v", err)}
 	}
 
-	return &playgroundRunDataset{DatasetEntityGuid: strings.TrimSpace(ex.DatasetEntityGuid), DatasetEntityVersion: version, Rows: rows}, ""
+	var ex playgroundDatasetExample
+
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(&ex); err != nil {
+		return nil, []string{fmt.Sprintf("is not valid JSON for a dataset: %v", err)}
+	}
+
+	return checkPlaygroundDataset(ex)
 }
 
 // askInputs asks for a value for every {{placeholder}} the prompts use, when there is no dataset to give them.

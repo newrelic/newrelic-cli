@@ -396,7 +396,7 @@ func TestWizardDatasetExampleFile(t *testing.T) {
 	assert.Equal(t, "2", in.Dataset.DatasetEntityVersion)
 	assert.Equal(t, []string{"r1", "r2"}, in.Dataset.Rows)
 	assert.Empty(t, in.Inputs, "a dataset gives the values, so none are asked for")
-	assert.Contains(t, out.String(), "datasetEntityGuid still has to be filled in")
+	assert.Contains(t, out.String(), "datasetEntityGuid still has the example text")
 	assert.Contains(t, out.String(), "<the dataset's entity id>", "the example shows < and > as they are")
 	assert.NotContains(t, out.String(), `\u003c`)
 	assert.Contains(t, out.String(), "I wrote an example dataset file")
@@ -440,21 +440,44 @@ func TestReadPlaygroundDatasetFile(t *testing.T) {
 		return p
 	}
 
-	_, problem := readPlaygroundDatasetFile(filepath.Join(dir, "missing.json"))
-	assert.Contains(t, problem, "cannot be read")
+	_, problems := readPlaygroundDatasetFile(filepath.Join(dir, "missing.json"))
+	require.Len(t, problems, 1)
+	assert.Contains(t, problems[0], "cannot be read")
 
-	_, problem = readPlaygroundDatasetFile(write(`{"datasetEntityGuid":"x","rows":["1"],"extra":1}`))
-	assert.Contains(t, problem, "not valid")
+	_, problems = readPlaygroundDatasetFile(write(`{"datasetEntityGuid":"x","rows":["1"],"extra":1}`))
+	require.Len(t, problems, 1)
+	assert.Contains(t, problems[0], "not valid JSON for a dataset")
 
-	_, problem = readPlaygroundDatasetFile(write(`{"datasetEntityGuid":"","rows":["1"]}`))
-	assert.Contains(t, problem, "datasetEntityGuid")
+	_, problems = readPlaygroundDatasetFile(write(`{"datasetEntityGuid":"","rows":["1"]}`))
+	assert.Equal(t, []string{"datasetEntityGuid is required"}, problems)
 
-	_, problem = readPlaygroundDatasetFile(write(`{"datasetEntityGuid":"x","rows":["<id of a row to use>"]}`))
-	assert.Contains(t, problem, "rows")
+	_, problems = readPlaygroundDatasetFile(write(`{"datasetEntityGuid":"x","rows":[]}`))
+	assert.Equal(t, []string{"rows needs at least one row id"}, problems)
 
-	ds, problem := readPlaygroundDatasetFile(write(`{"datasetEntityGuid":"x","datasetEntityVersion":"<optional>","rows":["1"]}`))
-	assert.Empty(t, problem)
-	assert.Empty(t, ds.DatasetEntityVersion, "an unedited optional version is dropped")
+	ds, problems := readPlaygroundDatasetFile(write(`{"datasetEntityGuid":"x","datasetEntityVersion":"3","rows":[" 1 ","2"]}`))
+	assert.Empty(t, problems)
+	assert.Equal(t, &playgroundRunDataset{DatasetEntityGuid: "x", DatasetEntityVersion: "3", Rows: []string{"1", "2"}}, ds)
+
+	ds, problems = readPlaygroundDatasetFile(write(`{"datasetEntityGuid":"x","rows":["1"]}`))
+	assert.Empty(t, problems, "the version is optional")
+	assert.Empty(t, ds.DatasetEntityVersion)
+}
+
+func TestTheDatasetExampleListsEveryProblemAtOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "d.json")
+	require.NoError(t, os.WriteFile(path, playgroundDatasetExampleJSON(), 0o600))
+
+	ds, problems := readPlaygroundDatasetFile(path)
+	assert.Nil(t, ds)
+	require.Len(t, problems, 3, "an untouched example fails on the id, the version and the row")
+	assert.Contains(t, problems[0], "datasetEntityGuid still has the example text")
+	assert.Contains(t, problems[1], "datasetEntityVersion still has the example text")
+	assert.Contains(t, problems[2], "rows[0] still has the example text")
+}
+
+func TestCheckPlaygroundDatasetFlagsEmptyAndExampleRows(t *testing.T) {
+	_, problems := checkPlaygroundDataset(playgroundDatasetExample{DatasetEntityGuid: "x", Rows: []string{"1", " ", "<a row>", "2"}})
+	assert.Equal(t, []string{"rows[1] is empty", "rows[2] still has the example text: use the id of a row"}, problems)
 }
 
 func TestWizardCancel(t *testing.T) {
