@@ -397,6 +397,8 @@ func TestWizardDatasetExampleFile(t *testing.T) {
 	assert.Equal(t, []string{"r1", "r2"}, in.Dataset.Rows)
 	assert.Empty(t, in.Inputs, "a dataset gives the values, so none are asked for")
 	assert.Contains(t, out.String(), "datasetEntityGuid still has to be filled in")
+	assert.Contains(t, out.String(), "<the dataset's entity id>", "the example shows < and > as they are")
+	assert.NotContains(t, out.String(), `\u003c`)
 	assert.Contains(t, out.String(), "I wrote an example dataset file")
 }
 

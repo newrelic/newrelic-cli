@@ -1,6 +1,7 @@
 package aimonitoring
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -461,11 +462,19 @@ func (w *playgroundWizard) askDataset() (*playgroundRunDataset, error) {
 		return nil, err
 	}
 
-	example, _ := json.MarshalIndent(playgroundDatasetExample{
+	var buf bytes.Buffer
+
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false) // keep < and > readable in the example
+	enc.SetIndent("", "  ")
+
+	_ = enc.Encode(playgroundDatasetExample{
 		DatasetEntityGuid:    "<the dataset's entity id>",
 		DatasetEntityVersion: "<the version of the dataset, optional>",
 		Rows:                 []string{"<id of a row to use>"},
-	}, "", "  ")
+	})
+
+	example := bytes.TrimRight(buf.Bytes(), "\n")
 
 	f, err := os.OpenFile(w.datasetFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 
