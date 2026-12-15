@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/newrelic/newrelic-client-go/v2/pkg/nrdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -105,6 +106,19 @@ func (p *scriptedPrompter) Confirm(message string, def bool) (bool, error) {
 	return s.answer.(bool), nil
 }
 
+func (p *scriptedPrompter) Editor(message, text string) (string, error) {
+	s := p.next("editor", message)
+	if err, ok := s.answer.(error); ok {
+		return "", err
+	}
+
+	if f, ok := s.answer.(func(string) string); ok {
+		return f(text), nil
+	}
+
+	return s.answer.(string), nil
+}
+
 // wizardGraph answers the wizard's lookups.
 type wizardGraph struct {
 	typesBlocked  bool
@@ -182,6 +196,7 @@ func TestWizardOneVariantWithModelList(t *testing.T) {
 		{"confirm", "another variant", false, nil},
 		{"confirm", "dataset", false, nil},
 		{"confirm", "evaluators", true, nil},
+		{"multiselect", "type of evaluators", []int{0, 1}, nil}, // managed and custom
 		{"multiselect", "Evaluators", []int{0, 1}, nil},
 	})
 
@@ -204,17 +219,48 @@ func TestWizardOneVariantWithModelList(t *testing.T) {
 	assert.NoError(t, validatePlaygroundRunInput(normalizePlaygroundRunInput(in)), "the answers make a valid run input")
 }
 
-func TestWizardEvaluatorListSkipsComingSoon(t *testing.T) {
-	g := &wizardGraph{}
-	w, _, _ := newWizard(t, g, nil)
+func TestWizardEvaluatorTypes(t *testing.T) {
+	cases := map[string]struct {
+		kinds   []int
+		offered []string
+	}{
+		"both":    {[]int{0, 1}, []string{"Toxicity (managed)", "Billing Judge (custom)"}},
+		"managed": {[]int{0}, []string{"Toxicity"}},
+		"custom":  {[]int{1}, []string{"Billing Judge"}},
+	}
 
-	var offered []string
-	w.prompt = &capturePrompter{confirm: true, onMulti: func(opts []string) []int { offered = opts; return []int{} }}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			w, _, _ := newWizard(t, &wizardGraph{}, nil)
 
-	ids, err := w.askEvaluators(context.Background())
-	require.NoError(t, err)
-	assert.Empty(t, ids)
-	assert.Equal(t, []string{"Toxicity (managed)", "Billing Judge (custom)"}, offered, "faithfulness is coming soon and is not offered")
+			var offered []string
+
+			w.prompt = &capturePrompter{confirm: true, onMulti: func(opts []string) []int {
+				if len(opts) == 2 && strings.HasPrefix(opts[0], "Managed") {
+					return tc.kinds
+				}
+
+				offered = opts
+
+				return []int{0}
+			}}
+
+			ids, err := w.askEvaluators(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, tc.offered, offered, "only the chosen types are offered, and coming-soon ones never")
+			assert.Len(t, ids, 1)
+		})
+	}
+
+	t.Run("no type chosen", func(t *testing.T) {
+		w, _, out := newWizard(t, &wizardGraph{}, nil)
+		w.prompt = &capturePrompter{confirm: true, onMulti: func([]string) []int { return nil }}
+
+		ids, err := w.askEvaluators(context.Background())
+		require.NoError(t, err)
+		assert.Empty(t, ids)
+		assert.Contains(t, out.String(), "without evaluators")
+	})
 }
 
 type capturePrompter struct {
@@ -227,6 +273,7 @@ func (c *capturePrompter) Multiline(string) (string, error)                     
 func (c *capturePrompter) Select(string, []string, int) (int, error)                { return 0, nil }
 func (c *capturePrompter) Confirm(string, bool) (bool, error)                       { return c.confirm, nil }
 func (c *capturePrompter) MultiSelect(_ string, o []string) ([]int, error)          { return c.onMulti(o), nil }
+func (c *capturePrompter) Editor(string, string) (string, error)                    { return "", nil }
 
 func TestWizardSecondVariantCanReuseModelAndPrompts(t *testing.T) {
 	g := &wizardGraph{}
@@ -512,4 +559,251 @@ func TestRunSummary(t *testing.T) {
 	assert.Contains(t, s, "A: model gpt-4o")
 	assert.Contains(t, s, "dataset: DS (2 rows)")
 	assert.Contains(t, s, "evaluators: 1")
+}
+
+// ---------------------------------------------------------------------------
+// The run / save / edit menu
+// ---------------------------------------------------------------------------
+
+func reviewInput() playgroundRunInput {
+	return playgroundRunInput{
+		Variations: []playgroundRunVariation{{
+			LabelName: "Variant A", ProviderID: "P1", ModelID: "gpt-4o",
+			Messages: []playgroundRunMessage{{"USER", "hi"}},
+		}},
+		Evaluators: []string{"TOXICITY"},
+	}
+}
+
+func reviewWizard(t *testing.T, steps []step) (*playgroundWizard, *scriptedPrompter, *bytes.Buffer) {
+	t.Helper()
+
+	return newWizard(t, &wizardGraph{}, steps)
+}
+
+func TestReviewShowsTheRunAndRuns(t *testing.T) {
+	w, p, out := reviewWizard(t, []step{{"select", "What do you want to do", 0, nil}})
+
+	in, err := w.review(reviewInput())
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	assert.Equal(t, "gpt-4o", in.Variations[0].ModelID)
+	assert.Contains(t, out.String(), "Run summary", "the summary is shown")
+	assert.Contains(t, out.String(), `"modelId": "gpt-4o"`, "and the whole config")
+}
+
+func TestReviewCancel(t *testing.T) {
+	w, _, _ := reviewWizard(t, []step{{"select", "What do you want to do", 3, nil}})
+
+	_, err := w.review(reviewInput())
+	assert.ErrorIs(t, err, errPlaygroundWizardCancelled)
+}
+
+func TestReviewSaveThenRun(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "saved.json")
+	w, p, out := reviewWizard(t, []step{
+		{"select", "What do you want to do", 1, nil},
+		{"input", "File to save", path, nil},
+		{"select", "What do you want to do", 0, nil}, // back at the menu: now run it
+	})
+
+	_, err := w.review(reviewInput())
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	assert.Contains(t, out.String(), "Start it later with")
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	saved, err := parsePlaygroundRunFile(data)
+	require.NoError(t, err, "the saved file can be given to --file")
+	assert.Equal(t, "gpt-4o", saved.Variations[0].ModelID)
+
+	info, _ := os.Stat(path)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the file holds prompts, so only the owner can read it")
+}
+
+func TestReviewSaveWillNotOverwrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "saved.json")
+	require.NoError(t, os.WriteFile(path, []byte("keep me"), 0o600))
+
+	w, _, out := reviewWizard(t, []step{
+		{"select", "What do you want to do", 1, nil},
+		{"input", "File to save", path, nil},
+		{"select", "What do you want to do", 3, nil},
+	})
+
+	_, err := w.review(reviewInput())
+	assert.ErrorIs(t, err, errPlaygroundWizardCancelled)
+	assert.Contains(t, out.String(), "already exists")
+
+	data, _ := os.ReadFile(path)
+	assert.Equal(t, "keep me", string(data))
+}
+
+func TestReviewEdit(t *testing.T) {
+	change := func(text string) string {
+		assert.Contains(t, text, `"modelId": "gpt-4o"`, "the editor starts with the current run")
+
+		return strings.Replace(text, "gpt-4o", "gpt-4o-mini", 1)
+	}
+
+	w, p, _ := reviewWizard(t, []step{
+		{"select", "What do you want to do", 2, nil},
+		{"editor", "Edit the run", change, nil},
+		{"select", "What do you want to do", 0, nil},
+	})
+
+	in, err := w.review(reviewInput())
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	assert.Equal(t, "gpt-4o-mini", in.Variations[0].ModelID, "the edit is used")
+}
+
+func TestReviewBadEditIsNotUsed(t *testing.T) {
+	cases := map[string]string{
+		"not json":       "this is not json",
+		"unknown key":    `{"variatoins": []}`,
+		"fails the rule": `{"variations":[{"providerId":"P1","modelId":"m","messages":[{"role":"SYSTEM","content":"x"}]}]}`,
+	}
+
+	for name, edited := range cases {
+		t.Run(name, func(t *testing.T) {
+			w, _, out := reviewWizard(t, []step{
+				{"select", "What do you want to do", 2, nil},
+				{"editor", "Edit the run", edited, nil},
+				{"select", "What do you want to do", 0, nil},
+			})
+
+			in, err := w.review(reviewInput())
+			require.NoError(t, err)
+			assert.Contains(t, out.String(), "The edit was not used")
+			assert.Equal(t, "gpt-4o", in.Variations[0].ModelID, "the run before the edit is kept")
+		})
+	}
+}
+
+func TestReviewWillNotStartAnInvalidRun(t *testing.T) {
+	bad := reviewInput()
+	bad.Variations[0].Messages = []playgroundRunMessage{{"SYSTEM", "no user message"}}
+
+	w, _, out := reviewWizard(t, []step{
+		{"select", "What do you want to do", 0, nil},
+		{"select", "What do you want to do", 3, nil},
+	})
+
+	_, err := w.review(bad)
+	assert.ErrorIs(t, err, errPlaygroundWizardCancelled)
+	assert.Contains(t, out.String(), "The run cannot start")
+}
+
+// ---------------------------------------------------------------------------
+// Models used in earlier runs
+// ---------------------------------------------------------------------------
+
+func pastRunsFake(t *testing.T, configs map[string]string) playgroundNRQLFunc {
+	t.Helper()
+
+	return func(_ context.Context, q string) ([]nrdb.NRDBResult, error) {
+		if strings.Contains(q, "SELECT run_id, started_at") {
+			rows := []nrdb.NRDBResult{}
+			// newest first: run-3, run-2, run-1
+			for i, id := range []string{"run-3", "run-2", "run-1"} {
+				rows = append(rows, nrdb.NRDBResult{"run_id": id, "started_at": float64(3000 - i*1000)})
+			}
+
+			return rows, nil
+		}
+
+		for id, cfg := range configs {
+			if strings.Contains(q, "run_id = '"+id+"'") {
+				return []nrdb.NRDBResult{blobRow("blob-"+id, "gzip", 1, gzipB64(t, cfg))}, nil
+			}
+		}
+
+		return nil, nil
+	}
+}
+
+func TestListPastModelsForProvider(t *testing.T) {
+	nrql := pastRunsFake(t, map[string]string{
+		"run-3": `{"variations":[{"providerId":"P1","modelId":"gpt-4o","modelParams":[{"key":"temperature","value":"0.2"}]},{"providerId":"P2","modelId":"claude"}]}`,
+		"run-2": `{"variations":[{"providerId":"P1","modelId":"gpt-4o","modelParams":[{"key":"temperature","value":"1.0"}]},{"providerId":"P1","modelId":"gpt-4o-mini"}]}`,
+		// run-1 has no stored config
+	})
+
+	got, err := listPastModelsForProvider(context.Background(), nrql, 7, "P1")
+	require.NoError(t, err)
+	assert.Equal(t, []playgroundPastModel{
+		{ModelID: "gpt-4o", Params: []playgroundRunKV{{"temperature", "0.2"}}}, // the newest run's settings
+		{ModelID: "gpt-4o-mini"},
+	}, got, "each model once, newest first, only for this provider")
+}
+
+func TestWizardOffersPastModelsWhenTheListIsBlocked(t *testing.T) {
+	nrql := pastRunsFake(t, map[string]string{
+		"run-3": `{"variations":[{"providerId":"P2","modelId":"claude-3","modelParams":[{"key":"temperature","value":"0.5"}]}]}`,
+	})
+
+	w, p, out := newWizard(t, &wizardGraph{typesBlocked: true}, []step{
+		{"input", "Variant name", nil, nil},
+		{"select", "Model provider", 0, nil}, // claude-prod (P2)
+		{"select", "used with claude-prod before", 0, nil},
+		{"multiline", "System prompt", "", nil},
+		{"multiline", "User prompt", "hi", nil},
+		{"confirm", "another variant", false, nil},
+		{"confirm", "dataset", false, nil},
+		{"confirm", "evaluators", false, nil},
+	})
+	w.nrql, w.userID = nrql, 7
+
+	in, err := w.run(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	assert.Equal(t, "claude-3", in.Variations[0].ModelID)
+	assert.Equal(t, []playgroundRunKV{{"temperature", "0.5"}}, in.Variations[0].ModelParams, "the settings of that run are used")
+	assert.Contains(t, out.String(), "full model list is not available")
+}
+
+func TestWizardPastModelsCanBeSkippedByTyping(t *testing.T) {
+	nrql := pastRunsFake(t, map[string]string{
+		"run-3": `{"variations":[{"providerId":"P2","modelId":"claude-3"}]}`,
+	})
+
+	w, _, _ := newWizard(t, &wizardGraph{typesBlocked: true}, []step{
+		{"input", "Variant name", nil, nil},
+		{"select", "Model provider", 0, nil},
+		{"select", "used with claude-prod before", 1, nil}, // "Type a different model id"
+		{"input", "Model id", "claude-4", nil},
+		{"multiline", "System prompt", "", nil},
+		{"multiline", "User prompt", "hi", nil},
+		{"confirm", "another variant", false, nil},
+		{"confirm", "dataset", false, nil},
+		{"confirm", "evaluators", false, nil},
+	})
+	w.nrql, w.userID = nrql, 7
+
+	in, err := w.run(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "claude-4", in.Variations[0].ModelID)
+}
+
+func TestWizardPastModelsFailureFallsBackToTyping(t *testing.T) {
+	w, _, out := newWizard(t, &wizardGraph{typesBlocked: true}, []step{
+		{"input", "Variant name", nil, nil},
+		{"select", "Model provider", 0, nil},
+		{"input", "Model id", "gpt-4o", nil},
+		{"multiline", "System prompt", "", nil},
+		{"multiline", "User prompt", "hi", nil},
+		{"confirm", "another variant", false, nil},
+		{"confirm", "dataset", false, nil},
+		{"confirm", "evaluators", false, nil},
+	})
+	w.userID = 7
+	w.nrql = func(context.Context, string) ([]nrdb.NRDBResult, error) { return nil, errors.New("503") }
+
+	in, err := w.run(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "gpt-4o", in.Variations[0].ModelID)
+	assert.Contains(t, out.String(), "could not be read")
 }

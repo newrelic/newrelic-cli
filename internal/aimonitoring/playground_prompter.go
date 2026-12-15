@@ -67,3 +67,11 @@ func (terminalPrompter) Confirm(message string, def bool) (bool, error) {
 
 	return out, answer(err)
 }
+
+func (terminalPrompter) Editor(message, text string) (string, error) {
+	var out string
+
+	err := survey.AskOne(&survey.Editor{Message: message, Default: text, HideDefault: true, AppendDefault: true, FileName: "*.json"}, &out)
+
+	return out, answer(err)
+}

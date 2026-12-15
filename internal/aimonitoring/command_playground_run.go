@@ -141,16 +141,25 @@ func runPlaygroundRun(ctx context.Context, path string, wait bool, timeout strin
 	if interactive {
 		wiz := &playgroundWizard{graph: graph, accountID: accountID, prompt: terminalPrompter{}, out: os.Stderr, datasetFile: playgroundDatasetExampleFile}
 
+		// Optional: the models of earlier runs are offered when the model list cannot be read.
+		if uid, uerr := currentUserID(ctx); uerr == nil {
+			wiz.userID = uid
+			wiz.nrql = func(ctx context.Context, query string) ([]nrdb.NRDBResult, error) {
+				res, queryErr := client.NRClient.Nrdb.QueryWithContext(ctx, accountID, nrdb.NRQL(query))
+				if queryErr != nil {
+					return nil, queryErr
+				}
+
+				return res.Results, nil
+			}
+		}
+
 		parsed, err = wiz.run(ctx)
 		if err == nil {
-			fmt.Fprint(os.Stderr, playgroundRunSummary(parsed))
-
-			if !dryRun {
-				var ok bool
-
-				if ok, err = wiz.prompt.Confirm("Start the run?", true); err == nil && !ok {
-					err = errPlaygroundWizardCancelled
-				}
+			if dryRun {
+				fmt.Fprint(os.Stderr, playgroundRunSummary(parsed))
+			} else {
+				parsed, err = wiz.review(parsed)
 			}
 		}
 	} else if isPlaygroundRunConfig(data) {

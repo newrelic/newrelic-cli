@@ -382,13 +382,13 @@ newrelic aimonitoring playground evaluators
 Without `--file` the command asks for everything in the terminal, one question at a time, and prints the run id when the run has started:
 
 1. **Variant name.** The default is `Variant A`, then `Variant B`. The same rules as the playground UI apply: required, up to 100 characters, none of `@ # $ % / \ ? , "`, no duplicates.
-2. **Model provider**, from the providers saved in the account, then the **model** of that provider. If the API key cannot read the provider type or the model list yet, you type the model id.
+2. **Model provider**, from the providers saved in the account, then the **model** of that provider. If the API key cannot read the provider type or the model list yet, the models you used with that provider in your recent runs are offered, and you can always type a model id.
 3. **System prompt** (optional) and **user prompt**. Finish each with two empty lines.
 4. **Another variant?** For every later variant you can reuse the previous variant's model and prompts, or choose again. A run has up to 5 variants.
 5. **Dataset?** If yes, an example `playground-dataset.json` is written in the current directory. Edit it with the dataset's entity id and row ids, then confirm. An existing file is never overwritten.
 6. If the prompts use `{{placeholders}}` and there is no dataset, you are asked for a value of each.
-7. **Evaluators?** If yes, pick any number of the account's managed and custom evaluators. The ones the UI greys out as "coming soon" are not offered.
-8. A summary, and **Start the run?**
+7. **Evaluators?** If yes, choose the type: managed, custom or both. Only the chosen types are listed, and you pick any number of them. The ones the UI greys out as "coming soon" are not offered.
+8. **Your run.** The summary and the whole config are shown, and you choose: **Run it**, **Save it to a file** (`playground-run.json` by default, readable only by you, and never overwriting a file), **Edit it** (opens your editor; an edit that is not valid is not used) or **Cancel**. Saving and editing come back to the same question. Nothing starts until you choose **Run it**.
 
 Then read the answers with `playground results --run-id <runId>`.
 
@@ -492,7 +492,8 @@ internal/aimonitoring/
 ├── playground_evaluators.go         # managed and custom evaluators of the account
 ├── playground_run.go                # run file checks, playground entity, run mutation
 ├── playground_runconfig.go          # readable run config: checks and suggestions
-├── playground_wizard.go             # interactive run: the questions
+├── playground_wizard.go             # interactive run: the questions and the run/save/edit menu
+├── playground_pastmodels.go         # models used with a provider in earlier runs
 ├── playground_prompter.go           # terminal prompts
 ├── playground_models.go             # providers and models of the account
 ├── entity_search.go                 # paginated EntityManagement entitySearch helper

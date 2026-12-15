@@ -21,6 +21,7 @@ const (
 	playgroundVariantNameSuffixes = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 	playgroundDatasetExampleFile = "playground-dataset.json"
+	playgroundRunSaveFile        = "playground-run.json"
 
 	// Used when the model list cannot be read, so the model is typed in by hand. These are
 	// the values the playground UI starts a new variant with.
@@ -40,6 +41,7 @@ type playgroundPrompter interface {
 	Select(message string, options []string, def int) (int, error)
 	MultiSelect(message string, options []string) ([]int, error)
 	Confirm(message string, def bool) (bool, error)
+	Editor(message, text string) (string, error)
 }
 
 type playgroundWizard struct {
@@ -50,6 +52,11 @@ type playgroundWizard struct {
 
 	// datasetFile is where the example dataset file is written.
 	datasetFile string
+
+	// nrql and userID let the wizard offer the models used in earlier runs when the
+	// account's model list cannot be read. Both are optional.
+	nrql   playgroundNRQLFunc
+	userID int64
 }
 
 // playgroundWizardVariant is what is asked for one variant, kept so the next one can reuse it.
@@ -327,6 +334,27 @@ func (w *playgroundWizard) askModel(ctx context.Context, v *playgroundWizardVari
 		}
 	}
 
+	if past := w.pastModels(ctx, v.provider); len(past) > 0 {
+		labels := make([]string, 0, len(past)+1)
+		for _, m := range past {
+			labels = append(labels, m.ModelID)
+		}
+
+		labels = append(labels, "Type a different model id")
+
+		mi, err := w.prompt.Select(fmt.Sprintf("Model (used with %s before)", v.provider.Name), labels, 0)
+		if err != nil {
+			return err
+		}
+
+		if mi < len(past) {
+			v.modelID = past[mi].ModelID
+			v.modelParams = past[mi].Params
+
+			return nil
+		}
+	}
+
 	id, err := w.prompt.Input("Model id (for example gpt-4o)", "", func(s string) error {
 		if strings.TrimSpace(s) == "" {
 			return errors.New("model id is required")
@@ -345,6 +373,27 @@ func (w *playgroundWizard) askModel(ctx context.Context, v *playgroundWizardVari
 	}
 
 	return nil
+}
+
+// pastModels lists the models used with the provider in earlier runs. The account's own model
+// list is not available to this API key, so this is a shortcut, not the full list.
+func (w *playgroundWizard) pastModels(ctx context.Context, provider playgroundProvider) []playgroundPastModel {
+	if w.nrql == nil || w.userID == 0 {
+		return nil
+	}
+
+	past, err := listPastModelsForProvider(ctx, w.nrql, w.userID, provider.ID)
+	if err != nil {
+		w.say("Note: the models of your earlier runs could not be read (%v).", err)
+
+		return nil
+	}
+
+	if len(past) > 0 {
+		w.say("Note: the full model list is not available to your API key yet. These are the models you used with %s in your recent runs.", provider.Name)
+	}
+
+	return past
 }
 
 // defaultModelParams sends the default of every parameter the model lists.
@@ -549,29 +598,55 @@ func (w *playgroundWizard) askEvaluators(ctx context.Context) ([]string, error) 
 		return nil, err
 	}
 
+	kinds, err := w.prompt.MultiSelect("Which type of evaluators do you want to choose from? (space to select, Enter to confirm)",
+		[]string{"Managed (built-in)", "Custom (created in this account)"})
+	if err != nil {
+		return nil, err
+	}
+
+	wanted := map[string]bool{}
+
+	for _, k := range kinds {
+		if k == 0 {
+			wanted[playgroundEvaluatorManaged] = true
+		} else {
+			wanted[playgroundEvaluatorCustom] = true
+		}
+	}
+
+	if len(wanted) == 0 {
+		w.say("No evaluator type chosen: continuing without evaluators.")
+
+		return nil, nil
+	}
+
 	all, err := listPlaygroundEvaluators(ctx, w.graph, w.accountID)
 	if err != nil {
 		return nil, err
 	}
 
-	// An evaluator the playground UI greys out as "coming soon" cannot be used yet.
+	// Only the chosen types are offered. An evaluator the playground UI greys out as
+	// "coming soon" cannot be used yet.
 	usable := []playgroundEvaluator{}
 
 	for _, e := range all {
-		if e.Status != playgroundEvaluatorComingSoon {
+		if wanted[e.Type] && e.Status != playgroundEvaluatorComingSoon {
 			usable = append(usable, e)
 		}
 	}
 
 	if len(usable) == 0 {
-		w.say("The account has no evaluators.")
+		w.say("The account has no evaluators of the chosen type.")
 
 		return nil, nil
 	}
 
 	labels := make([]string, len(usable))
 	for i, e := range usable {
-		labels[i] = fmt.Sprintf("%s (%s)", e.Name, e.Type)
+		labels[i] = e.Name
+		if len(wanted) > 1 {
+			labels[i] = fmt.Sprintf("%s (%s)", e.Name, e.Type)
+		}
 	}
 
 	picked, err := w.prompt.MultiSelect("Evaluators (space to select, Enter to confirm)", labels)
@@ -585,6 +660,82 @@ func (w *playgroundWizard) askEvaluators(ctx context.Context) ([]string, error) 
 	}
 
 	return ids, nil
+}
+
+// review shows the run and asks what to do with it: start it, save it to a file, edit it or cancel.
+// It returns the run to start. Saving and editing come back to the same question.
+func (w *playgroundWizard) review(in playgroundRunInput) (playgroundRunInput, error) {
+	for {
+		in = normalizePlaygroundRunInput(in)
+
+		text, err := marshalPlaygroundConfig(in)
+		if err != nil {
+			return in, fmt.Errorf("failed to show the run: %w", err)
+		}
+
+		w.say("%s\n%s", playgroundRunSummary(in), text)
+
+		choice, err := w.prompt.Select("This is your run. What do you want to do?",
+			[]string{"Run it", "Save it to a file", "Edit it", "Cancel"}, 0)
+		if err != nil {
+			return in, err
+		}
+
+		switch choice {
+		case 0:
+			if err := validatePlaygroundRunInput(in); err != nil {
+				w.say("The run cannot start: %v", err)
+
+				continue
+			}
+
+			return in, nil
+		case 1:
+			path, err := w.prompt.Input("File to save the run to", playgroundRunSaveFile, func(s string) error {
+				if strings.TrimSpace(s) == "" {
+					return errors.New("a file name is required")
+				}
+
+				return nil
+			})
+			if err != nil {
+				return in, err
+			}
+
+			path = strings.TrimSpace(path)
+
+			if err := writePlaygroundConfigFile(path, in); err != nil {
+				w.say("%v", err)
+
+				continue
+			}
+
+			w.say("Saved to %s. Start it later with: newrelic aimonitoring playground run --file %s", path, path)
+		case 2:
+			edited, err := w.prompt.Editor("Edit the run (JSON). Save and close the editor when you are done.", string(text))
+			if err != nil {
+				return in, err
+			}
+
+			parsed, err := parsePlaygroundRunFile([]byte(edited))
+			if err != nil {
+				w.say("The edit was not used: %v", err)
+
+				continue
+			}
+
+			parsed = normalizePlaygroundRunInput(parsed)
+			if err := validatePlaygroundRunInput(parsed); err != nil {
+				w.say("The edit was not used: %v", err)
+
+				continue
+			}
+
+			in = parsed
+		default:
+			return in, errPlaygroundWizardCancelled
+		}
+	}
 }
 
 // playgroundRunSummary describes the run so the user can check it before it starts.
