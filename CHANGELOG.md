@@ -1,3 +1,5 @@
+<a name="v0.117.10"></a>
+## [v0.117.10] - 2026-12-14
 <a name="v0.117.9"></a>
 ## [v0.117.9] - 2026-12-14
 ### Bug Fixes
@@ -3050,7 +3052,8 @@
 - **profile:** Add listing of profiles to command
 - **profile:** Enable reading of profiles and use Region/APIKey from default profile
 
-[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.9...HEAD
+[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.10...HEAD
+[v0.117.10]: https://github.com/newrelic/newrelic-cli/compare/v0.117.9...v0.117.10
 [v0.117.9]: https://github.com/newrelic/newrelic-cli/compare/v0.117.8...v0.117.9
 [v0.117.8]: https://github.com/newrelic/newrelic-cli/compare/v0.117.7...v0.117.8
 [v0.117.7]: https://github.com/newrelic/newrelic-cli/compare/v0.117.6...v0.117.7
