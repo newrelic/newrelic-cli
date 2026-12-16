@@ -25,6 +25,13 @@ var playgroundComingSoonEvaluators = map[string]bool{
 	"CONTEXTUAL_RELEVANCY": true,
 }
 
+// playgroundSkippedEvaluators are never offered: the service drops them from a run without a word (its
+// skippedEvaluators setting) and the playground UI hides them (SKIPPED_MANAGED_EVALUATOR_TYPES in
+// nerdlets/home/data/evaluators.ts). A type that is skipped is left out here for the same reason.
+var playgroundSkippedEvaluators = map[string]bool{
+	"TOPIC_CONTROL": true,
+}
+
 // playgroundEvaluator is one evaluator a playground run can use.
 // Managed evaluators have ids like TOXICITY; custom ones have entity ids.
 //
@@ -141,7 +148,7 @@ func listManagedPlaygroundEvaluators(ctx context.Context, graph playgroundGraphF
 
 	for _, e := range entity.Actor.EntityManagement.Entity.ManagedEvaluationsEntity.Evaluations {
 		id := strings.TrimSpace(e.EvaluationType)
-		if id == "" || seen[id] || (e.Enabled != nil && !*e.Enabled) {
+		if id == "" || seen[id] || (e.Enabled != nil && !*e.Enabled) || playgroundSkippedEvaluators[strings.ToUpper(id)] {
 			continue
 		}
 		seen[id] = true
