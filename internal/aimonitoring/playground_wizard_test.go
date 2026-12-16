@@ -66,15 +66,6 @@ func (p *scriptedPrompter) Input(message, def string, validate func(string) erro
 	return val, nil
 }
 
-func (p *scriptedPrompter) Multiline(message string) (string, error) {
-	s := p.next("multiline", message)
-	if err, ok := s.answer.(error); ok {
-		return "", err
-	}
-
-	return s.answer.(string), nil
-}
-
 func (p *scriptedPrompter) Select(message string, options []string, def int) (int, error) {
 	s := p.next("select", message)
 	if err, ok := s.answer.(error); ok {
@@ -87,8 +78,11 @@ func (p *scriptedPrompter) Select(message string, options []string, def int) (in
 	return i, nil
 }
 
-func (p *scriptedPrompter) MultiSelect(message string, options []string) ([]int, error) {
+func (p *scriptedPrompter) MultiSelect(message string, options []string, min, max int) ([]int, error) {
 	s := p.next("multiselect", message)
+	if err, ok := s.answer.(error); ok {
+		return nil, err
+	}
 
 	return s.answer.([]int), nil
 }
@@ -106,7 +100,7 @@ func (p *scriptedPrompter) Confirm(message string, def bool) (bool, error) {
 	return s.answer.(bool), nil
 }
 
-func (p *scriptedPrompter) Editor(message, text string) (string, error) {
+func (p *scriptedPrompter) Editor(message, text, ext string) (string, error) {
 	s := p.next("editor", message)
 	if err, ok := s.answer.(error); ok {
 		return "", err
@@ -131,7 +125,11 @@ const (
 	 {"id":"P1","name":"my-openai","providerType":"OPENAI","scope":{"id":"1","type":"ACCOUNT"}},
 	 {"id":"P2","name":"claude-prod","providerType":"ANTHROPIC","scope":{"id":"1","type":"ACCOUNT"}}]}}}}`
 	wizModels = `{"actor":{"aiMonitoring":{"modelsForProvider":{"models":[
-	 {"id":"gpt-4o","name":"GPT-4o","parameters":[{"key":"temperature","defaultValue":"1"},{"key":"maxCompletionTokens","defaultValue":"4096"},{"key":"stop"}]},
+	 {"id":"gpt-4o","name":"GPT-4o","parameters":[
+	   {"key":"temperature","name":"Temperature","description":"Randomness","type":"FLOAT","defaultValue":"1","minValue":0,"maxValue":2},
+	   {"key":"maxCompletionTokens","name":"Max completion tokens","type":"INT","defaultValue":"4096","minValue":1,"maxValue":16384},
+	   {"key":"reasoningEffort","name":"Reasoning effort","type":"STRING","defaultValue":"medium","allowedValues":["low","medium","high"]},
+	   {"key":"stop","name":"Stop sequence","type":"STRING"}]},
 	 {"id":"gpt-4o-mini","name":"GPT-4o mini"}]}}}}`
 	wizManagedGuid   = `{"actor":{"entitySearch":{"results":{"entities":[{"guid":"CFG"}]}}}}`
 	wizManagedEntity = `{"actor":{"entityManagement":{"entity":{"managedEvaluationsEntity":{"evaluations":[
@@ -182,41 +180,7 @@ func newWizard(t *testing.T, g *wizardGraph, steps []step) (*playgroundWizard, *
 	p := &scriptedPrompter{t: t, steps: steps}
 	out := &bytes.Buffer{}
 
-	return &playgroundWizard{graph: g.fn(), accountID: 1, prompt: p, out: out, datasetFile: filepath.Join(t.TempDir(), "ds.json")}, p, out
-}
-
-func TestWizardOneVariantWithModelList(t *testing.T) {
-	g := &wizardGraph{}
-	w, p, _ := newWizard(t, g, []step{
-		{"input", "Variant name", nil, nil},
-		{"select", "Model provider", 0, nil},
-		{"select", "Model", 0, nil},
-		{"multiline", "System prompt", "  be brief  ", nil},
-		{"multiline", "User prompt", "say hello", nil},
-		{"confirm", "another variant", false, nil},
-		{"confirm", "dataset", false, nil},
-		{"confirm", "evaluators", true, nil},
-		{"multiselect", "type of evaluators", []int{0, 1}, nil}, // managed and custom
-		{"multiselect", "Evaluators", []int{0, 1}, nil},
-	})
-
-	in, err := w.run(context.Background())
-	require.NoError(t, err)
-	assert.Empty(t, p.steps, "every question was asked")
-
-	require.Len(t, in.Variations, 1)
-	v := in.Variations[0]
-	assert.Equal(t, "Variant A", v.LabelName, "the default name is used")
-	assert.Equal(t, "P2", v.ProviderID, "the providers are listed by name: claude-prod first")
-	assert.Equal(t, "gpt-4o", v.ModelID)
-	assert.Equal(t, []playgroundRunKV{{"temperature", "1"}, {"maxCompletionTokens", "4096"}}, v.ModelParams, "the defaults the model lists, and none without a default")
-	assert.Equal(t, []playgroundRunMessage{{"SYSTEM", "be brief"}, {"USER", "say hello"}}, v.Messages)
-	assert.Nil(t, in.Dataset)
-	assert.Empty(t, in.Inputs)
-	assert.Len(t, in.Evaluators, 2)
-	assert.Contains(t, in.Evaluators, "guid-1")
-
-	assert.NoError(t, validatePlaygroundRunInput(normalizePlaygroundRunInput(in)), "the answers make a valid run input")
+	return &playgroundWizard{graph: g.fn(), accountID: 1, prompt: p, out: out, datasets: defaultFakeDatasets()}, p, out
 }
 
 func TestWizardEvaluatorTypes(t *testing.T) {
@@ -264,172 +228,24 @@ func TestWizardEvaluatorTypes(t *testing.T) {
 }
 
 type capturePrompter struct {
-	confirm bool
-	onMulti func([]string) []int
+	confirm  bool
+	onMulti  func([]string) []int
+	onSelect func(message string, options []string) int
 }
 
 func (c *capturePrompter) Input(string, string, func(string) error) (string, error) { return "", nil }
-func (c *capturePrompter) Multiline(string) (string, error)                         { return "", nil }
-func (c *capturePrompter) Select(string, []string, int) (int, error)                { return 0, nil }
-func (c *capturePrompter) Confirm(string, bool) (bool, error)                       { return c.confirm, nil }
-func (c *capturePrompter) MultiSelect(_ string, o []string) ([]int, error)          { return c.onMulti(o), nil }
-func (c *capturePrompter) Editor(string, string) (string, error)                    { return "", nil }
-
-func TestWizardSecondVariantCanReuseModelAndPrompts(t *testing.T) {
-	g := &wizardGraph{}
-	w, p, _ := newWizard(t, g, []step{
-		{"input", "Variant name", "Strict", nil},
-		{"select", "Model provider", 1, nil}, // my-openai
-		{"select", "Model", 1, nil},
-		{"multiline", "System prompt", "sys one", nil},
-		{"multiline", "User prompt", "user one", nil},
-		{"confirm", "another variant", true, nil},
-
-		{"input", "Variant name", nil, nil}, // the default is the next free name
-		{"select", "Model", 0, nil},         // reuse
-		{"select", "System prompt", 0, nil}, // reuse
-		{"select", "User prompt", 1, nil},   // type a new one
-		{"multiline", "User prompt", "user two", nil},
-		{"confirm", "another variant", false, nil},
-		{"confirm", "dataset", false, nil},
-		{"confirm", "evaluators", false, nil},
-	})
-
-	in, err := w.run(context.Background())
-	require.NoError(t, err)
-	assert.Empty(t, p.steps)
-	require.Len(t, in.Variations, 2)
-
-	a, b := in.Variations[0], in.Variations[1]
-	assert.Equal(t, "Strict", a.LabelName)
-	assert.Equal(t, "P1", a.ProviderID)
-	assert.Equal(t, "gpt-4o-mini", a.ModelID, "the model list is the one of the provider's type")
-	assert.Equal(t, "Variant A", b.LabelName, "Variant A is free, as the first one was renamed")
-	assert.Equal(t, a.ProviderID, b.ProviderID)
-	assert.Equal(t, a.ModelID, b.ModelID)
-	assert.Equal(t, "sys one", b.Messages[0].Content, "the system prompt was reused")
-	assert.Equal(t, "user two", b.Messages[1].Content, "the user prompt was typed again")
-	assert.Equal(t, "variant_2", b.VariationID)
-}
-
-func TestWizardModelListBlockedAsksForTheModelId(t *testing.T) {
-	for name, g := range map[string]*wizardGraph{
-		"provider type unreadable": {typesBlocked: true},
-		"model list unreadable":    {modelsBlocked: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			w, p, out := newWizard(t, g, []step{
-				{"input", "Variant name", nil, nil},
-				{"select", "Model provider", 0, nil},
-				{"input", "Model id", "gpt-4o", nil},
-				{"multiline", "System prompt", "", nil},
-				{"multiline", "User prompt", "hi", nil},
-				{"confirm", "another variant", false, nil},
-				{"confirm", "dataset", false, nil},
-				{"confirm", "evaluators", false, nil},
-			})
-
-			in, err := w.run(context.Background())
-			require.NoError(t, err)
-			assert.Empty(t, p.steps)
-
-			v := in.Variations[0]
-			assert.Equal(t, "gpt-4o", v.ModelID)
-			assert.Equal(t, []playgroundRunMessage{{"USER", "hi"}}, v.Messages, "an empty system prompt is left out")
-			assert.Equal(t, []playgroundRunKV{{"maxCompletionTokens", "16384"}, {"temperature", "1.0"}}, v.ModelParams)
-			assert.Contains(t, out.String(), "Note:")
-		})
-	}
-}
-
-func TestWizardPlaceholdersAskForValues(t *testing.T) {
-	g := &wizardGraph{}
-	w, p, _ := newWizard(t, g, []step{
-		{"input", "Variant name", nil, nil},
-		{"select", "Model provider", 0, nil},
-		{"select", "Model", 0, nil},
-		{"multiline", "System prompt", "", nil},
-		{"multiline", "User prompt", "Hi {{name}}, about {{topic}} and {{name}}", nil},
-		{"confirm", "another variant", false, nil},
-		{"confirm", "dataset", false, nil},
-		{"input", "{{name}}", "Bob", nil},
-		{"input", "{{topic}}", "billing", nil},
-		{"confirm", "evaluators", false, nil},
-	})
-
-	in, err := w.run(context.Background())
-	require.NoError(t, err)
-	assert.Empty(t, p.steps, "each placeholder is asked for once")
-	assert.Equal(t, []playgroundRunInputRow{{InputID: "input_1", Values: []playgroundRunVariable{{"name", "Bob"}, {"topic", "billing"}}}}, in.Inputs)
-	assert.NoError(t, validatePlaygroundRunInput(normalizePlaygroundRunInput(in)))
-}
-
-func TestWizardDatasetExampleFile(t *testing.T) {
-	g := &wizardGraph{}
-	var w *playgroundWizard
-
-	edit := func(content string) func() {
-		return func() { require.NoError(t, os.WriteFile(w.datasetFile, []byte(content), 0o600)) }
+func (c *capturePrompter) Select(m string, o []string, _ int) (int, error) {
+	if c.onSelect != nil {
+		return c.onSelect(m, o), nil
 	}
 
-	w, p, out := newWizard(t, g, []step{
-		{"input", "Variant name", nil, nil},
-		{"select", "Model provider", 0, nil},
-		{"select", "Model", 0, nil},
-		{"multiline", "System prompt", "", nil},
-		{"multiline", "User prompt", "Hi {{name}}", nil},
-		{"confirm", "another variant", false, nil},
-		{"confirm", "dataset", true, nil},
-		// the example is written, and still has its placeholders
-		{"confirm", "edited and saved", true, nil},
-		// asked again after the message; this time the file is filled in
-		{"confirm", "edited and saved", true, edit(`{"datasetEntityGuid":"DS-1","datasetEntityVersion":"2","rows":["r1"," r2 "]}`)},
-		{"confirm", "evaluators", false, nil},
-	})
-
-	in, err := w.run(context.Background())
-	require.NoError(t, err)
-	assert.Empty(t, p.steps)
-
-	require.NotNil(t, in.Dataset)
-	assert.Equal(t, "DS-1", in.Dataset.DatasetEntityGuid)
-	assert.Equal(t, "2", in.Dataset.DatasetEntityVersion)
-	assert.Equal(t, []string{"r1", "r2"}, in.Dataset.Rows)
-	assert.Empty(t, in.Inputs, "a dataset gives the values, so none are asked for")
-	assert.Contains(t, out.String(), "datasetEntityGuid still has the example text")
-	assert.Contains(t, out.String(), "<the dataset's entity id>", "the example shows < and > as they are")
-	assert.NotContains(t, out.String(), `\u003c`)
-	assert.Contains(t, out.String(), "I wrote an example dataset file")
+	return 0, nil
 }
-
-func TestWizardDatasetDeclinedAfterTheExample(t *testing.T) {
-	g := &wizardGraph{}
-	w, _, out := newWizard(t, g, nil)
-	w.prompt = &scriptedPrompter{t: t, steps: []step{
-		{"confirm", "dataset", true, nil},
-		{"confirm", "edited and saved", false, nil},
-	}}
-
-	ds, err := w.askDataset()
-	require.NoError(t, err)
-	assert.Nil(t, ds)
-	assert.Contains(t, out.String(), "without a dataset")
+func (c *capturePrompter) Confirm(string, bool) (bool, error) { return c.confirm, nil }
+func (c *capturePrompter) MultiSelect(_ string, o []string, _, _ int) ([]int, error) {
+	return c.onMulti(o), nil
 }
-
-func TestWizardDoesNotOverwriteAnExistingDatasetFile(t *testing.T) {
-	g := &wizardGraph{}
-	w, _, out := newWizard(t, g, nil)
-	require.NoError(t, os.WriteFile(w.datasetFile, []byte(`{"datasetEntityGuid":"MINE","rows":["1"]}`), 0o600))
-	w.prompt = &scriptedPrompter{t: t, steps: []step{
-		{"confirm", "dataset", true, nil},
-		{"confirm", "edited and saved", true, nil},
-	}}
-
-	ds, err := w.askDataset()
-	require.NoError(t, err)
-	assert.Equal(t, "MINE", ds.DatasetEntityGuid)
-	assert.Contains(t, out.String(), "already exists")
-}
+func (c *capturePrompter) Editor(string, string, string) (string, error) { return "", nil }
 
 func TestReadPlaygroundDatasetFile(t *testing.T) {
 	dir := t.TempDir()
@@ -488,47 +304,6 @@ func TestWizardCancel(t *testing.T) {
 
 	_, err := w.run(context.Background())
 	assert.ErrorIs(t, err, errPlaygroundWizardCancelled)
-}
-
-func TestWizardStopsAskingAtFiveVariants(t *testing.T) {
-	g := &wizardGraph{}
-	steps := []step{
-		{"input", "Variant name", nil, nil},
-		{"select", "Model provider", 0, nil},
-		{"select", "Model", 0, nil},
-		{"multiline", "System prompt", "", nil},
-		{"multiline", "User prompt", "hi", nil},
-		{"confirm", "another variant", true, nil},
-	}
-
-	for i := 2; i <= 5; i++ {
-		steps = append(steps,
-			step{"input", "Variant name", nil, nil},
-			step{"select", "Model", 0, nil},             // reuse the model
-			step{"multiline", "System prompt", "", nil}, // the first system prompt was empty: nothing to reuse
-			step{"select", "User prompt", 0, nil},       // reuse
-		)
-
-		if i < 5 {
-			steps = append(steps, step{"confirm", "another variant", true, nil})
-		}
-	}
-
-	steps = append(steps, step{"confirm", "dataset", false, nil}, step{"confirm", "evaluators", false, nil})
-
-	w, p, out := newWizard(t, g, steps)
-	in, err := w.run(context.Background())
-	require.NoError(t, err)
-	assert.Empty(t, p.steps)
-	assert.Len(t, in.Variations, playgroundMaxVariants)
-	assert.Contains(t, out.String(), "the most a run can have")
-
-	names := []string{}
-	for _, v := range in.Variations {
-		names = append(names, v.LabelName)
-	}
-
-	assert.Equal(t, []string{"Variant A", "Variant B", "Variant C", "Variant D", "Variant E"}, names)
 }
 
 func TestWizardNeedsAProvider(t *testing.T) {
@@ -763,72 +538,4 @@ func TestListPastModelsForProvider(t *testing.T) {
 		{ModelID: "gpt-4o", Params: []playgroundRunKV{{"temperature", "0.2"}}}, // the newest run's settings
 		{ModelID: "gpt-4o-mini"},
 	}, got, "each model once, newest first, only for this provider")
-}
-
-func TestWizardOffersPastModelsWhenTheListIsBlocked(t *testing.T) {
-	nrql := pastRunsFake(t, map[string]string{
-		"run-3": `{"variations":[{"providerId":"P2","modelId":"claude-3","modelParams":[{"key":"temperature","value":"0.5"}]}]}`,
-	})
-
-	w, p, out := newWizard(t, &wizardGraph{typesBlocked: true}, []step{
-		{"input", "Variant name", nil, nil},
-		{"select", "Model provider", 0, nil}, // claude-prod (P2)
-		{"select", "used with claude-prod before", 0, nil},
-		{"multiline", "System prompt", "", nil},
-		{"multiline", "User prompt", "hi", nil},
-		{"confirm", "another variant", false, nil},
-		{"confirm", "dataset", false, nil},
-		{"confirm", "evaluators", false, nil},
-	})
-	w.nrql, w.userID = nrql, 7
-
-	in, err := w.run(context.Background())
-	require.NoError(t, err)
-	assert.Empty(t, p.steps)
-	assert.Equal(t, "claude-3", in.Variations[0].ModelID)
-	assert.Equal(t, []playgroundRunKV{{"temperature", "0.5"}}, in.Variations[0].ModelParams, "the settings of that run are used")
-	assert.Contains(t, out.String(), "full model list is not available")
-}
-
-func TestWizardPastModelsCanBeSkippedByTyping(t *testing.T) {
-	nrql := pastRunsFake(t, map[string]string{
-		"run-3": `{"variations":[{"providerId":"P2","modelId":"claude-3"}]}`,
-	})
-
-	w, _, _ := newWizard(t, &wizardGraph{typesBlocked: true}, []step{
-		{"input", "Variant name", nil, nil},
-		{"select", "Model provider", 0, nil},
-		{"select", "used with claude-prod before", 1, nil}, // "Type a different model id"
-		{"input", "Model id", "claude-4", nil},
-		{"multiline", "System prompt", "", nil},
-		{"multiline", "User prompt", "hi", nil},
-		{"confirm", "another variant", false, nil},
-		{"confirm", "dataset", false, nil},
-		{"confirm", "evaluators", false, nil},
-	})
-	w.nrql, w.userID = nrql, 7
-
-	in, err := w.run(context.Background())
-	require.NoError(t, err)
-	assert.Equal(t, "claude-4", in.Variations[0].ModelID)
-}
-
-func TestWizardPastModelsFailureFallsBackToTyping(t *testing.T) {
-	w, _, out := newWizard(t, &wizardGraph{typesBlocked: true}, []step{
-		{"input", "Variant name", nil, nil},
-		{"select", "Model provider", 0, nil},
-		{"input", "Model id", "gpt-4o", nil},
-		{"multiline", "System prompt", "", nil},
-		{"multiline", "User prompt", "hi", nil},
-		{"confirm", "another variant", false, nil},
-		{"confirm", "dataset", false, nil},
-		{"confirm", "evaluators", false, nil},
-	})
-	w.userID = 7
-	w.nrql = func(context.Context, string) ([]nrdb.NRDBResult, error) { return nil, errors.New("503") }
-
-	in, err := w.run(context.Background())
-	require.NoError(t, err)
-	assert.Equal(t, "gpt-4o", in.Variations[0].ModelID)
-	assert.Contains(t, out.String(), "could not be read")
 }

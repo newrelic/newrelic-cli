@@ -36,14 +36,6 @@ func (terminalPrompter) Input(message, def string, validate func(string) error) 
 	return out, answer(err)
 }
 
-func (terminalPrompter) Multiline(message string) (string, error) {
-	var out string
-
-	err := survey.AskOne(&survey.Multiline{Message: message}, &out)
-
-	return out, answer(err)
-}
-
 func (terminalPrompter) Select(message string, options []string, def int) (int, error) {
 	var idx int
 
@@ -52,10 +44,19 @@ func (terminalPrompter) Select(message string, options []string, def int) (int, 
 	return idx, answer(err)
 }
 
-func (terminalPrompter) MultiSelect(message string, options []string) ([]int, error) {
+func (terminalPrompter) MultiSelect(message string, options []string, min, max int) ([]int, error) {
 	var picked []int
 
-	err := survey.AskOne(&survey.MultiSelect{Message: message, Options: options}, &picked)
+	opts := []survey.AskOpt{}
+	if min > 0 {
+		opts = append(opts, survey.WithValidator(survey.MinItems(min)))
+	}
+
+	if max > 0 {
+		opts = append(opts, survey.WithValidator(survey.MaxItems(max)))
+	}
+
+	err := survey.AskOne(&survey.MultiSelect{Message: message, Options: options}, &picked, opts...)
 
 	return picked, answer(err)
 }
@@ -68,10 +69,10 @@ func (terminalPrompter) Confirm(message string, def bool) (bool, error) {
 	return out, answer(err)
 }
 
-func (terminalPrompter) Editor(message, text string) (string, error) {
+func (terminalPrompter) Editor(message, text, ext string) (string, error) {
 	var out string
 
-	err := survey.AskOne(&survey.Editor{Message: message, Default: text, HideDefault: true, AppendDefault: true, FileName: "*.json"}, &out)
+	err := survey.AskOne(&survey.Editor{Message: message, Default: text, HideDefault: true, AppendDefault: true, FileName: "*" + ext}, &out)
 
 	return out, answer(err)
 }

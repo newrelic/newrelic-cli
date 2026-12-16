@@ -1,0 +1,739 @@
+//go:build unit
+
+package aimonitoring
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/newrelic/newrelic-client-go/v2/pkg/nrdb"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// ---------------------------------------------------------------------------
+// Fake account datasets
+// ---------------------------------------------------------------------------
+
+type fakeDatasets struct {
+	datasets []dataset
+	versions map[string][]datasetVersion
+	records  map[string][]playgroundDatasetRecord
+	err      error
+	limits   []int
+}
+
+func (f *fakeDatasets) Datasets() ([]dataset, error) { return f.datasets, f.err }
+
+func (f *fakeDatasets) Versions(id string) ([]datasetVersion, error) {
+	return append([]datasetVersion{}, f.versions[id]...), f.err
+}
+
+func (f *fakeDatasets) Records(datasetID, versionID string, limit int) ([]playgroundDatasetRecord, error) {
+	f.limits = append(f.limits, limit)
+
+	return f.records[datasetID+"|"+versionID], f.err
+}
+
+func intp(i int) *int       { return &i }
+func int64p(i int64) *int64 { return &i }
+func strp(s string) *string { return &s }
+
+func defaultFakeDatasets() *fakeDatasets {
+	v := func(id, ds string, n, records int, msg string) datasetVersion {
+		out := datasetVersion{ID: id, AimDataset: ds, Version: n, RecordCount: intp(records)}
+		if msg != "" {
+			out.Message = strp(msg)
+		}
+
+		out.Metadata.UpdatedAt = int64p(1796947200000) // 2026-12-11
+
+		return out
+	}
+
+	rec := func(id int, in, exp string) playgroundDatasetRecord {
+		return playgroundDatasetRecord{ID: id, Input: in, Expected: exp}
+	}
+
+	return &fakeDatasets{
+		datasets: []dataset{
+			{ID: "D-REFUND", Name: "Refund Eval", Mode: "SINGLE_TURN", LatestVersion: 2, LatestVersionID: "V-REFUND-2", Variables: []string{"input", "expected"}},
+			{ID: "D-CHAT", Name: "Chat bot", Mode: "MULTI_TURN", LatestVersion: 1, LatestVersionID: "V-CHAT-1"},
+			{ID: "D-ALPHA", Name: "alpha text", Mode: "TEXT", LatestVersion: 1, LatestVersionID: "V-ALPHA-1"},
+		},
+		versions: map[string][]datasetVersion{
+			"D-REFUND": {v("V-REFUND-1", "D-REFUND", 1, 5, ""), v("V-REFUND-2", "D-REFUND", 2, 7, "added edge cases")},
+			"D-ALPHA":  {v("V-ALPHA-1", "D-ALPHA", 1, 2, "")},
+		},
+		records: map[string][]playgroundDatasetRecord{
+			"D-REFUND|V-REFUND-2": {rec(1, "How much is refundable?", "Full refund"), rec(2, "Cancel my order", ""), rec(3, "Late delivery", "Partial"),
+				rec(4, "Wrong item", "Exchange"), rec(5, "Damaged", "Refund"), rec(6, "Lost parcel", "Refund")},
+			"D-REFUND|V-REFUND-1": {rec(1, "old one", "")},
+		},
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Steps used by many flows
+// ---------------------------------------------------------------------------
+
+func in(asks string, answer interface{}) step    { return step{"input", asks, answer, nil} }
+func sel(asks string, answer interface{}) step   { return step{"select", asks, answer, nil} }
+func conf(asks string, answer interface{}) step  { return step{"confirm", asks, answer, nil} }
+func multi(asks string, answer interface{}) step { return step{"multiselect", asks, answer, nil} }
+func cat(parts ...[]step) []step {
+	var out []step
+	for _, p := range parts {
+		out = append(out, p...)
+	}
+
+	return out
+}
+
+// typedPrompts: the system and user prompt typed on one line each.
+func prompts(system, user string) []step {
+	return []step{in("System prompt", system), in("User prompt", user)}
+}
+
+// endOfRun: no more variants, no dataset, no evaluators.
+var endOfRun = []step{conf("another variant", false), conf("dataset", false), conf("evaluators", false)}
+
+// firstModel: variant name (default), the first provider (claude-prod, since they are listed by name)
+// and the model gpt-4o from the model list.
+func firstModel() []step {
+	return []step{in("Variant name", nil), sel("Model provider", 0), sel("Model", 0)}
+}
+
+// ---------------------------------------------------------------------------
+// The whole flow, with the model list
+// ---------------------------------------------------------------------------
+
+func TestWizardOneVariantWithAllTheDefaults(t *testing.T) {
+	w, p, out := newWizard(t, &wizardGraph{}, cat(
+		firstModel(),
+		[]step{sel("Model settings", 1)}, // use all the defaults
+		prompts("  be brief  ", "say hello"),
+		endOfRun,
+	))
+
+	in, err := w.run(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, p.steps, "every question was asked")
+
+	v := in.Variations[0]
+	assert.Equal(t, "Variant A", v.LabelName)
+	assert.Equal(t, "P2", v.ProviderID, "the providers are listed by name: claude-prod first")
+	assert.Equal(t, "gpt-4o", v.ModelID)
+	assert.Equal(t, []playgroundRunKV{{"temperature", "1"}, {"maxCompletionTokens", "4096"}, {"reasoningEffort", "medium"}}, v.ModelParams,
+		"the default of each setting; stop has no default and is not required, so it is left out")
+	assert.Equal(t, []playgroundRunMessage{{"SYSTEM", "be brief"}, {"USER", "say hello"}}, v.Messages)
+	assert.Contains(t, out.String(), "Settings of gpt-4o: 4 available")
+	assert.NoError(t, validatePlaygroundRunInput(normalizePlaygroundRunInput(in)))
+}
+
+func TestWizardGoThroughEachSetting(t *testing.T) {
+	w, p, out := newWizard(t, &wizardGraph{}, cat(
+		firstModel(),
+		[]step{
+			sel("Model settings", 0), // go through each
+			sel("Temperature", 1),    // edit it
+			in("Temperature (0 to 2)", "0.2"),
+			sel("Max completion tokens", 0), // use the default
+			sel("Reasoning effort", 1),      // edit it
+			sel("Reasoning effort", 2),      // high
+			sel("Stop sequence", 1),         // edit it
+			in("Stop sequence", "END"),
+		},
+		prompts("", "hi"),
+		endOfRun,
+	))
+
+	in, err := w.run(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	assert.Equal(t, []playgroundRunKV{{"temperature", "0.2"}, {"maxCompletionTokens", "4096"}, {"reasoningEffort", "high"}, {"stop", "END"}}, in.Variations[0].ModelParams)
+
+	text := out.String()
+	assert.Contains(t, text, "Temperature (temperature)")
+	assert.Contains(t, text, "Randomness", "the description is shown")
+	assert.Contains(t, text, "allowed: 0 to 2")
+	assert.Contains(t, text, "allowed: 1 to 16384")
+	assert.Contains(t, text, "allowed: one of low, medium, high")
+}
+
+func TestWizardShowsTheDefaultAndTheRangeInTheChoices(t *testing.T) {
+	g := &wizardGraph{}
+	w, _, _ := newWizard(t, g, nil)
+
+	var seen []string
+
+	w.prompt = &capturePrompter{onSelect: func(msg string, options []string) int {
+		if msg == "Temperature" {
+			seen = options
+		}
+
+		return 0
+	}}
+
+	p := playgroundModelParameter{Key: "temperature", Name: "Temperature", Type: "FLOAT", DefaultValue: "1", MinValue: f64(0), MaxValue: f64(2)}
+	val, err := w.askParameter(p, false)
+	require.NoError(t, err)
+	assert.Equal(t, "1", val)
+	assert.Equal(t, []string{"Use the default (1)", "Edit it (0 to 2)"}, seen)
+}
+
+func f64(f float64) *float64 { return &f }
+
+func TestWizardSecondVariantReusesTheModelButAsksTheSettingsAgain(t *testing.T) {
+	w, p, _ := newWizard(t, &wizardGraph{}, cat(
+		firstModel(),
+		[]step{sel("Model settings", 1)},
+		prompts("sys one", "user one"),
+		[]step{conf("another variant", true)},
+
+		[]step{
+			in("Variant name", nil),
+			sel("Model", 0),          // reuse the model of the first variant
+			sel("Model settings", 0), // the settings are asked again: go through each
+			sel("Temperature", 1), in("Temperature (0 to 2)", "1.5"),
+			sel("Max completion tokens", 0),
+			sel("Reasoning effort", 0),
+			sel("Stop sequence", 0),
+			sel("System prompt", 0), // reuse
+			sel("User prompt", 1),   // type a new one
+			in("User prompt", "user two"),
+		},
+		endOfRun,
+	))
+
+	in, err := w.run(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	require.Len(t, in.Variations, 2)
+
+	a, b := in.Variations[0], in.Variations[1]
+	assert.Equal(t, a.ProviderID, b.ProviderID)
+	assert.Equal(t, a.ModelID, b.ModelID)
+	assert.Equal(t, "Variant B", b.LabelName)
+	assert.Equal(t, "1", a.ModelParams[0].Value)
+	assert.Equal(t, "1.5", b.ModelParams[0].Value, "the second variant has its own temperature")
+	assert.Equal(t, "sys one", b.Messages[0].Content)
+	assert.Equal(t, "user two", b.Messages[1].Content)
+}
+
+func TestWizardStopsAskingAtFiveVariants(t *testing.T) {
+	steps := cat(firstModel(), []step{sel("Model settings", 1)}, prompts("", "hi"), []step{conf("another variant", true)})
+
+	for i := 2; i <= 5; i++ {
+		steps = append(steps, in("Variant name", nil), sel("Model", 0), sel("Model settings", 1), in("User prompt", nil))
+
+		// system prompt: the first one was empty, so there is nothing to reuse
+		steps = append(steps[:len(steps)-1], in("System prompt", ""), sel("User prompt", 0))
+
+		if i < 5 {
+			steps = append(steps, conf("another variant", true))
+		}
+	}
+
+	steps = append(steps, conf("dataset", false), conf("evaluators", false))
+
+	w, p, out := newWizard(t, &wizardGraph{}, steps)
+	in, err := w.run(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	assert.Len(t, in.Variations, playgroundMaxVariants)
+	assert.Contains(t, out.String(), "the most a run can have")
+
+	names := []string{}
+	for _, v := range in.Variations {
+		names = append(names, v.LabelName)
+	}
+
+	assert.Equal(t, []string{"Variant A", "Variant B", "Variant C", "Variant D", "Variant E"}, names)
+}
+
+// ---------------------------------------------------------------------------
+// When the model list or the settings cannot be read
+// ---------------------------------------------------------------------------
+
+func TestWizardWithoutTheModelListAsksForTheModelAndShowsTheKnownSettings(t *testing.T) {
+	for name, g := range map[string]*wizardGraph{
+		"provider type unreadable": {typesBlocked: true},
+		"model list unreadable":    {modelsBlocked: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, p, out := newWizard(t, g, []step{
+				in("Variant name", nil),
+				sel("Model provider", 0),
+				in("Model id", "gpt-4o"),
+				sel("Model settings", 0), // use these values
+				in("System prompt", ""),
+				in("User prompt", "hi"),
+				conf("another variant", false), conf("dataset", false), conf("evaluators", false),
+			})
+
+			in, err := w.run(context.Background())
+			require.NoError(t, err)
+			assert.Empty(t, p.steps)
+
+			v := in.Variations[0]
+			assert.Equal(t, "gpt-4o", v.ModelID)
+			assert.Equal(t, []playgroundRunMessage{{"USER", "hi"}}, v.Messages, "an empty system prompt is left out")
+			assert.Equal(t, []playgroundRunKV{{"maxCompletionTokens", "16384"}, {"temperature", "1.0"}}, v.ModelParams)
+			assert.Contains(t, out.String(), "not available to your API key yet")
+			assert.Contains(t, out.String(), "maxCompletionTokens = 16384, temperature = 1.0")
+		})
+	}
+}
+
+func TestWizardKnownSettingsCanBeEdited(t *testing.T) {
+	w, p, _ := newWizard(t, &wizardGraph{modelsBlocked: true}, []step{
+		in("Variant name", nil),
+		sel("Model provider", 0),
+		in("Model id", "gpt-4o"),
+		sel("Model settings", 1), // edit them
+		in("maxCompletionTokens (now 16384)", "2048"),
+		in("temperature (now 1.0)", "0.3"),
+		in("System prompt", ""), in("User prompt", "hi"),
+		conf("another variant", false), conf("dataset", false), conf("evaluators", false),
+	})
+
+	in, err := w.run(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	assert.Equal(t, []playgroundRunKV{{"maxCompletionTokens", "2048"}, {"temperature", "0.3"}}, in.Variations[0].ModelParams)
+}
+
+func TestWizardOffersPastModelsAndTheirSettings(t *testing.T) {
+	nrql := pastRunsFake(t, map[string]string{
+		"run-3": `{"variations":[{"providerId":"P2","modelId":"claude-3","modelParams":[{"key":"temperature","value":"0.5"}]}]}`,
+	})
+
+	w, p, out := newWizard(t, &wizardGraph{typesBlocked: true}, []step{
+		in("Variant name", nil),
+		sel("Model provider", 0), // claude-prod (P2)
+		sel("used with claude-prod before", 0),
+		sel("Model settings", 0), // use these values
+		in("System prompt", ""), in("User prompt", "hi"),
+		conf("another variant", false), conf("dataset", false), conf("evaluators", false),
+	})
+	w.nrql, w.userID = nrql, 7
+
+	in, err := w.run(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	assert.Equal(t, "claude-3", in.Variations[0].ModelID)
+	assert.Equal(t, []playgroundRunKV{{"temperature", "0.5"}}, in.Variations[0].ModelParams, "the settings of that earlier run")
+	assert.Contains(t, out.String(), "full model list is not available")
+}
+
+func TestWizardPastModelsCanBeSkippedByTyping(t *testing.T) {
+	nrql := pastRunsFake(t, map[string]string{"run-3": `{"variations":[{"providerId":"P2","modelId":"claude-3"}]}`})
+
+	w, _, _ := newWizard(t, &wizardGraph{typesBlocked: true}, []step{
+		in("Variant name", nil),
+		sel("Model provider", 0),
+		sel("used with claude-prod before", 1), // "Type a different model id"
+		in("Model id", "claude-4"),
+		sel("Model settings", 0),
+		in("System prompt", ""), in("User prompt", "hi"),
+		conf("another variant", false), conf("dataset", false), conf("evaluators", false),
+	})
+	w.nrql, w.userID = nrql, 7
+
+	in, err := w.run(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "claude-4", in.Variations[0].ModelID)
+}
+
+func TestWizardPastModelsFailureFallsBackToTyping(t *testing.T) {
+	w, _, out := newWizard(t, &wizardGraph{typesBlocked: true}, []step{
+		in("Variant name", nil),
+		sel("Model provider", 0),
+		in("Model id", "gpt-4o"),
+		sel("Model settings", 0),
+		in("System prompt", ""), in("User prompt", "hi"),
+		conf("another variant", false), conf("dataset", false), conf("evaluators", false),
+	})
+	w.userID = 7
+	w.nrql = func(context.Context, string) ([]nrdb.NRDBResult, error) { return nil, errors.New("503") }
+
+	in, err := w.run(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "gpt-4o", in.Variations[0].ModelID)
+	assert.Contains(t, out.String(), "could not be read")
+}
+
+// ---------------------------------------------------------------------------
+// Placeholders
+// ---------------------------------------------------------------------------
+
+func TestWizardPlaceholdersAskForValues(t *testing.T) {
+	w, p, _ := newWizard(t, &wizardGraph{}, cat(
+		firstModel(),
+		[]step{sel("Model settings", 1)},
+		prompts("", "Hi {{name}}, about {{topic}} and {{name}}"),
+		[]step{conf("another variant", false), conf("dataset", false), in("{{name}}", "Bob"), in("{{topic}}", "billing"), conf("evaluators", false)},
+	))
+
+	in, err := w.run(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, p.steps, "each placeholder is asked for once")
+	assert.Equal(t, []playgroundRunInputRow{{InputID: "input_1", Values: []playgroundRunVariable{{"name", "Bob"}, {"topic", "billing"}}}}, in.Inputs)
+	assert.NoError(t, validatePlaygroundRunInput(normalizePlaygroundRunInput(in)))
+}
+
+// ---------------------------------------------------------------------------
+// The prompt input: one line, @editor, @file:
+// ---------------------------------------------------------------------------
+
+func promptWizard(t *testing.T, steps []step) (*playgroundWizard, *scriptedPrompter, *bytes.Buffer) {
+	t.Helper()
+
+	return newWizard(t, &wizardGraph{}, steps)
+}
+
+func TestPromptIsOneLineFinishedWithEnter(t *testing.T) {
+	w, p, _ := promptWizard(t, []step{in("User prompt", "  say hello  ")})
+
+	got, err := w.askPrompt("User prompt", "user prompt", "", true)
+	require.NoError(t, err)
+	assert.Equal(t, "say hello", got)
+	assert.Empty(t, p.steps, "a single question: no second Enter is needed")
+}
+
+func TestPromptHintNamesTheOtherWaysToEnterIt(t *testing.T) {
+	w, p, _ := promptWizard(t, []step{in("Enter to finish; @editor for a long prompt; @file:PATH to read a file", "x")})
+
+	_, err := w.askPrompt("User prompt", "user prompt", "", true)
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+}
+
+func TestPromptEditorForALongPrompt(t *testing.T) {
+	w, p, _ := promptWizard(t, []step{
+		in("System prompt", "@editor"),
+		{"editor", "Write the system prompt", func(text string) string {
+			assert.Empty(t, text, "the editor starts empty")
+
+			return "line one\nline two\n"
+		}, nil},
+	})
+
+	got, err := w.askPrompt("System prompt", "system prompt", "", false)
+	require.NoError(t, err)
+	assert.Equal(t, "line one\nline two", got, "the lines are kept")
+	assert.Empty(t, p.steps)
+}
+
+func TestPromptFromAFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.txt")
+	require.NoError(t, os.WriteFile(path, []byte("from a file\nsecond line\n"), 0o600))
+
+	w, _, _ := promptWizard(t, []step{in("User prompt", "@file:"+path)})
+
+	got, err := w.askPrompt("User prompt", "user prompt", "", true)
+	require.NoError(t, err)
+	assert.Equal(t, "from a file\nsecond line", got)
+}
+
+func TestPromptFileThatCannotBeReadAsksAgain(t *testing.T) {
+	w, p, out := promptWizard(t, []step{in("User prompt", "@file:/nonexistent/p.txt"), in("User prompt", "typed instead")})
+
+	got, err := w.askPrompt("User prompt", "user prompt", "", true)
+	require.NoError(t, err)
+	assert.Equal(t, "typed instead", got)
+	assert.Empty(t, p.steps)
+	assert.Contains(t, out.String(), "could not be read")
+}
+
+func TestPromptRulesAndOptionalSystemPrompt(t *testing.T) {
+	w, p, out := promptWizard(t, []step{in("User prompt", "   "), in("User prompt", "ok")})
+	got, err := w.askPrompt("User prompt", "user prompt", "", true)
+	require.NoError(t, err)
+	assert.Equal(t, "ok", got)
+	assert.Empty(t, p.steps)
+	assert.Contains(t, out.String(), "cannot be empty")
+
+	w, _, _ = promptWizard(t, []step{in("System prompt", "")})
+	got, err = w.askPrompt("System prompt", "system prompt", "", false)
+	require.NoError(t, err)
+	assert.Empty(t, got, "Enter alone skips the optional system prompt")
+
+	w, _, out = promptWizard(t, []step{in("User prompt", strings.Repeat("x", playgroundMaxBlockChars+1)), in("User prompt", "short")})
+	got, err = w.askPrompt("User prompt", "user prompt", "", true)
+	require.NoError(t, err)
+	assert.Equal(t, "short", got)
+	assert.Contains(t, out.String(), "longer than 40000")
+}
+
+func TestPromptEditorCancelled(t *testing.T) {
+	w, _, _ := promptWizard(t, []step{in("User prompt", "@editor"), {"editor", "Write the user prompt", errPlaygroundWizardCancelled, nil}})
+
+	_, err := w.askPrompt("User prompt", "user prompt", "", true)
+	assert.ErrorIs(t, err, errPlaygroundWizardCancelled)
+}
+
+// ---------------------------------------------------------------------------
+// The dataset step: dataset, version, records, as in the UI
+// ---------------------------------------------------------------------------
+
+func TestDatasetDeclined(t *testing.T) {
+	w, _, _ := promptWizard(t, []step{conf("use a dataset", false)})
+
+	ds, err := w.askDataset()
+	require.NoError(t, err)
+	assert.Nil(t, ds)
+}
+
+func TestDatasetPickedFromTheAccount(t *testing.T) {
+	fake := defaultFakeDatasets()
+
+	var offered, versions, rows []string
+
+	w, _, out := promptWizard(t, nil)
+	w.datasets = fake
+	w.prompt = &capturePrompter{
+		confirm: true,
+		onSelect: func(msg string, options []string) int {
+			switch {
+			case strings.HasPrefix(msg, "Dataset"):
+				offered = options
+
+				return 1 // Refund Eval (alpha text is first)
+			case strings.HasPrefix(msg, "Version"):
+				versions = options
+
+				return 0
+			}
+
+			return 0
+		},
+		onMulti: func(options []string) []int { rows = options; return []int{0, 2} },
+	}
+
+	ds, err := w.askDataset()
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"alpha text · v1", "Refund Eval · v2 · input, expected"}, offered, "sorted by name; the multi-turn dataset is not offered")
+	require.Len(t, versions, 2)
+	assert.Equal(t, "v2 · 7 records · Latest · updated Dec 11, 2026 · added edge cases", versions[0], "newest first, the latest marked")
+	assert.Equal(t, "v1 · 5 records · updated Dec 11, 2026", versions[1])
+	assert.Equal(t, "#1  How much is refundable?  →  expected: Full refund", rows[0])
+	assert.Equal(t, "#2  Cancel my order", rows[1], "no expected text, none shown")
+
+	assert.Equal(t, &playgroundRunDataset{DatasetEntityGuid: "D-REFUND", DatasetEntityVersion: "V-REFUND-2", Rows: []string{"1", "3"}}, ds)
+	assert.Equal(t, []int{playgroundDatasetRecordsShown}, fake.limits)
+	assert.Contains(t, out.String(), "Showing the first 6 of 7 records", "the list is shorter than the version's record count")
+}
+
+func TestDatasetAnOlderVersionCanBePinned(t *testing.T) {
+	w, _, _ := promptWizard(t, []step{
+		conf("use a dataset", true),
+		sel("Dataset", 1),
+		sel("Version of Refund Eval", 1), // v1
+		multi("Records to run", []int{0}),
+	})
+
+	ds, err := w.askDataset()
+	require.NoError(t, err)
+	assert.Equal(t, "V-REFUND-1", ds.DatasetEntityVersion)
+	assert.Equal(t, []string{"1"}, ds.Rows)
+}
+
+func TestDatasetAtMostFiveRecordsAreTaken(t *testing.T) {
+	w, p, out := promptWizard(t, []step{
+		conf("use a dataset", true),
+		sel("Dataset", 1),
+		sel("Version of", 0),
+		multi("Records to run", []int{0, 1, 2, 3, 4, 5}), // six: too many
+		multi("Records to run", []int{}),                 // none: too few
+		multi("Records to run", []int{0, 1, 2, 3, 4}),
+	})
+
+	ds, err := w.askDataset()
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	assert.Len(t, ds.Rows, 5)
+	assert.Equal(t, 2, strings.Count(out.String(), "Choose between 1 and 5 records."))
+}
+
+func TestDatasetEdgeCases(t *testing.T) {
+	cases := map[string]struct {
+		change func(*fakeDatasets)
+		want   string
+	}{
+		"only multi-turn datasets": {func(f *fakeDatasets) { f.datasets = f.datasets[1:2] }, "no datasets a run can use"},
+		"no datasets":              {func(f *fakeDatasets) { f.datasets = nil }, "no datasets a run can use"},
+		"no versions":              {func(f *fakeDatasets) { delete(f.versions, "D-ALPHA") }, `has no versions`},
+		"no records":               {func(f *fakeDatasets) { delete(f.records, "D-ALPHA|V-ALPHA-1") }, "has no records"},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake := defaultFakeDatasets()
+			tc.change(fake)
+
+			w, _, out := promptWizard(t, []step{conf("use a dataset", true), sel("Dataset", 0), sel("Version of", 0)})
+			w.datasets = fake
+
+			// the steps after the failing one are never reached, so trim them to what the case needs
+			if name == "only multi-turn datasets" || name == "no datasets" {
+				w.prompt.(*scriptedPrompter).steps = []step{conf("use a dataset", true)}
+			}
+
+			if name == "no versions" {
+				w.prompt.(*scriptedPrompter).steps = []step{conf("use a dataset", true), sel("Dataset", 0)}
+			}
+
+			ds, err := w.askDataset()
+			require.NoError(t, err)
+			assert.Nil(t, ds)
+			assert.Contains(t, out.String(), tc.want)
+		})
+	}
+}
+
+func TestDatasetReadFailuresAreErrors(t *testing.T) {
+	fake := defaultFakeDatasets()
+	fake.err = errors.New("503")
+
+	w, _, _ := promptWizard(t, []step{conf("use a dataset", true)})
+	w.datasets = fake
+
+	_, err := w.askDataset()
+	assert.ErrorContains(t, err, "failed to read the datasets")
+	assert.ErrorContains(t, err, "503")
+}
+
+func TestDatasetNotAvailableContinuesWithoutOne(t *testing.T) {
+	w, _, out := promptWizard(t, []step{conf("use a dataset", true)})
+	w.datasets = nil
+
+	ds, err := w.askDataset()
+	require.NoError(t, err)
+	assert.Nil(t, ds)
+	assert.Contains(t, out.String(), "cannot be read here")
+}
+
+func TestDatasetRunSkipsTheInputQuestions(t *testing.T) {
+	w, p, _ := promptWizard(t, cat(
+		firstModel(),
+		[]step{sel("Model settings", 1)},
+		prompts("", "Answer: {{input}}"),
+		[]step{conf("another variant", false), conf("dataset", true), sel("Dataset", 1), sel("Version of", 0), multi("Records to run", []int{0, 1}), conf("evaluators", false)},
+	))
+
+	in, err := w.run(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, p.steps, "no question for the value of {{input}}: the dataset gives it")
+	assert.Equal(t, []string{"1", "2"}, in.Dataset.Rows)
+	assert.Empty(t, in.Inputs)
+	assert.NoError(t, validatePlaygroundRunInput(normalizePlaygroundRunInput(in)))
+}
+
+func TestRecordInputText(t *testing.T) {
+	assert.Equal(t, "hello", recordInputText([]interface{}{map[string]interface{}{"input": "hello", "x": "y"}}))
+	assert.Equal(t, "a-value", recordInputText([]interface{}{map[string]interface{}{"zeta": "z", "alpha": "a-value"}}), "no input variable: the first by name")
+	assert.Equal(t, "plain", recordInputText("plain"))
+	assert.Equal(t, "", recordInputText(nil))
+	assert.Equal(t, "", recordInputText([]interface{}{}))
+	assert.Equal(t, "1", recordInputText(map[string]interface{}{"a": 1}), "a plain object: its first value")
+}
+
+// ---------------------------------------------------------------------------
+// The rules of a setting
+// ---------------------------------------------------------------------------
+
+func TestValidateParamValue(t *testing.T) {
+	temp := playgroundModelParameter{Type: "FLOAT", MinValue: f64(0), MaxValue: f64(2)}
+	tokens := playgroundModelParameter{Type: "INT", MinValue: f64(1), MaxValue: f64(16384)}
+	effort := playgroundModelParameter{Type: "STRING", AllowedValues: []string{"low", "high"}}
+	flag := playgroundModelParameter{Type: "BOOLEAN"}
+	text := playgroundModelParameter{Type: "STRING"}
+	required := playgroundModelParameter{Type: "STRING", Required: true}
+
+	ok := func(p playgroundModelParameter, v string) { assert.NoError(t, validateParamValue(p, v), "%q", v) }
+	bad := func(p playgroundModelParameter, v, want string) {
+		err := validateParamValue(p, v)
+		require.Error(t, err, "%q", v)
+		assert.Contains(t, err.Error(), want, "%q", v)
+	}
+
+	ok(temp, "0")
+	ok(temp, "2")
+	ok(temp, "0.75")
+	ok(temp, " 1.0 ")
+	bad(temp, "2.1", "0 to 2")
+	bad(temp, "-0.1", "0 to 2")
+	bad(temp, "hot", "must be a number")
+
+	ok(tokens, "16384")
+	bad(tokens, "16385", "1 to 16384")
+	bad(tokens, "0", "1 to 16384")
+	bad(tokens, "10.5", "whole number")
+
+	ok(effort, "low")
+	bad(effort, "medium", "one of low, high")
+
+	ok(flag, "true")
+	ok(flag, "false")
+	bad(flag, "yes", "true or false")
+
+	ok(text, "anything")
+	ok(text, "")
+	bad(required, "", "required")
+}
+
+func TestDescribeParamRange(t *testing.T) {
+	assert.Equal(t, "0 to 2", describeParamRange(playgroundModelParameter{Type: "FLOAT", MinValue: f64(0), MaxValue: f64(2)}))
+	assert.Equal(t, "0.1 to 0.9", describeParamRange(playgroundModelParameter{Type: "NUMBER", MinValue: f64(0.1), MaxValue: f64(0.9)}))
+	assert.Equal(t, "at least 1", describeParamRange(playgroundModelParameter{Type: "INT", MinValue: f64(1)}))
+	assert.Equal(t, "at most 8", describeParamRange(playgroundModelParameter{Type: "INT", MaxValue: f64(8)}))
+	assert.Equal(t, "a number", describeParamRange(playgroundModelParameter{Type: "DOUBLE"}))
+	assert.Equal(t, "one of a, b", describeParamRange(playgroundModelParameter{Type: "STRING", AllowedValues: []string{"a", "b"}}))
+	assert.Equal(t, "true or false", describeParamRange(playgroundModelParameter{Type: "BOOLEAN"}))
+	assert.Equal(t, "", describeParamRange(playgroundModelParameter{Type: "STRING"}))
+}
+
+func TestAnOutOfRangeEditIsRefusedByTheCheck(t *testing.T) {
+	// The scripted prompter runs the check on every answer: an out-of-range answer fails the test,
+	// so the check is exercised directly here with the same function the prompt uses.
+	p := playgroundModelParameter{Key: "temperature", Type: "FLOAT", MinValue: f64(0), MaxValue: f64(2)}
+	assert.Error(t, validateParamValue(p, "3"))
+	assert.NoError(t, validateParamValue(p, "1.9"))
+}
+
+func TestRequiredSettingWithNoDefaultMustBeGiven(t *testing.T) {
+	w, p, _ := promptWizard(t, []step{in("Region", "eu")})
+
+	// even with "use all the defaults", a required setting with no default is asked
+	got, err := w.askParameter(playgroundModelParameter{Key: "region", Name: "Region", Type: "STRING", Required: true}, true)
+	require.NoError(t, err)
+	assert.Equal(t, "eu", got)
+	assert.Empty(t, p.steps)
+}
+
+func TestBooleanSettingIsAChoice(t *testing.T) {
+	w, p, _ := promptWizard(t, []step{sel("Prompt cache", 1), sel("Prompt cache", 1)})
+	param := playgroundModelParameter{Key: "promptCacheEnabled", Name: "Prompt cache", Type: "BOOLEAN", DefaultValue: "true"}
+
+	got, err := w.askParameter(param, false)
+	require.NoError(t, err)
+	assert.Equal(t, "false", got, "options are true and false, the second is false")
+	assert.Empty(t, p.steps, "keep-or-edit, then the choice")
+}
+
+func TestOptionalSettingWithAChoiceCanBeLeftUnset(t *testing.T) {
+	w, _, _ := promptWizard(t, []step{sel("Reasoning effort", 1), sel("Reasoning effort", 3)}) // edit, then "Leave it unset"
+	param := playgroundModelParameter{Key: "reasoningEffort", Name: "Reasoning effort", Type: "STRING", AllowedValues: []string{"low", "medium", "high"}, DefaultValue: "medium"}
+
+	got, err := w.askParameter(param, false)
+	require.NoError(t, err)
+	assert.Equal(t, "", got)
+}

@@ -383,12 +383,13 @@ Without `--file` the command asks for everything in the terminal, one question a
 
 1. **Variant name.** The default is `Variant A`, then `Variant B`. The same rules as the playground UI apply: required, up to 100 characters, none of `@ # $ % / \ ? , "`, no duplicates.
 2. **Model provider**, from the providers saved in the account, then the **model** of that provider. If the API key cannot read the provider type or the model list yet, the models you used with that provider in your recent runs are offered, and you can always type a model id.
-3. **System prompt** (optional) and **user prompt**. Finish each with two empty lines.
-4. **Another variant?** For every later variant you can reuse the previous variant's model and prompts, or choose again. A run has up to 5 variants.
-5. **Dataset?** If yes, an example `playground-dataset.json` is written in the current directory. Edit it with the dataset's entity id and row ids, then confirm. An existing file is never overwritten.
-6. If the prompts use `{{placeholders}}` and there is no dataset, you are asked for a value of each.
-7. **Evaluators?** If yes, choose the type: managed, custom or both. Only the chosen types are listed, and you pick any number of them. The ones the UI greys out as "coming soon" are not offered.
-8. **Your run.** The summary and the whole config are shown, and you choose: **Run it**, **Save it to a file** (`playground-run.json` by default, readable only by you, and never overwriting a file), **Edit it** (opens your editor; an edit that is not valid is not used) or **Cancel**. Saving and editing come back to the same question. Nothing starts until you choose **Run it**.
+3. **Model settings**, like the UI's parameter fields. Models have different settings, so each one is read from the selected model: for every setting you see its name, description, **default** and the **range** it accepts, and choose to keep the default or edit it. A typed value is checked against the setting's own range, allowed values or type. "Use all the defaults" skips the questions. If the API key cannot read the model's settings yet, the known values are shown and can be kept or edited, but their ranges cannot be checked.
+4. **System prompt** (optional) and **user prompt**, typed on one line and finished with Enter. For a long or multi-line prompt type `@editor` to write it in your editor, or `@file:PATH` to read it from a file.
+5. **Another variant?** Each later variant asks for its own name, may reuse the model and prompts of the previous one, and goes through the model settings again. A run has up to 5 variants.
+6. **Dataset?** If yes, the datasets of the account are listed (a multi-turn dataset cannot be used in a run, so it is not offered), then the versions (newest first, the latest marked, with the record count), then the records (up to 5, shown with their expected answer). This is the same choice as the dataset picker in the playground.
+7. If the prompts use `{{placeholders}}` and there is no dataset, you are asked for a value of each.
+8. **Evaluators?** If yes, choose the type: managed, custom or both. Only the chosen types are listed, and you pick any number of them. The ones the UI greys out as "coming soon" are not offered.
+9. **Your run.** The summary and the whole config are shown, and you choose: **Run it**, **Save it to a file** (`playground-run.json` by default, readable only by you, and never overwriting a file), **Edit it** (opens your editor; an edit that is not valid is not used) or **Cancel**. Saving and editing come back to the same question. Nothing starts until you choose **Run it**.
 
 Then read the answers with `playground results --run-id <runId>`.
 
@@ -514,6 +515,8 @@ internal/aimonitoring/
 ├── playground_run.go                # run file checks, playground entity, run mutation
 ├── playground_runconfig.go          # readable run config: checks and suggestions
 ├── playground_wizard.go             # interactive run: the questions and the run/save/edit menu
+├── playground_wizard_params.go      # model settings: defaults and ranges
+├── playground_wizard_datasets.go    # dataset, version and record pickers
 ├── playground_pastmodels.go         # models used with a provider in earlier runs
 ├── playground_prompter.go           # terminal prompts
 ├── playground_models.go             # providers and models of the account
@@ -534,6 +537,7 @@ internal/aimonitoring/
 ├── playground_run_test.go
 ├── playground_runconfig_test.go
 ├── playground_wizard_test.go
+├── playground_wizard_flow_test.go
 ├── playground_models_test.go
 └── playground_evaluators_test.go
 ```

@@ -38,11 +38,12 @@ var errPlaygroundWizardCancelled = errors.New("cancelled")
 // playgroundPrompter asks the user questions. The terminal one is in playground_prompter.go.
 type playgroundPrompter interface {
 	Input(message, def string, validate func(string) error) (string, error)
-	Multiline(message string) (string, error)
 	Select(message string, options []string, def int) (int, error)
-	MultiSelect(message string, options []string) ([]int, error)
+	// MultiSelect returns the chosen positions. min and max limit how many may be chosen (0 means no limit).
+	MultiSelect(message string, options []string, min, max int) ([]int, error)
 	Confirm(message string, def bool) (bool, error)
-	Editor(message, text string) (string, error)
+	// Editor opens the user's editor on text; ext is the file extension, such as ".txt".
+	Editor(message, text, ext string) (string, error)
 }
 
 type playgroundWizard struct {
@@ -51,8 +52,8 @@ type playgroundWizard struct {
 	prompt    playgroundPrompter
 	out       io.Writer
 
-	// datasetFile is where the example dataset file is written.
-	datasetFile string
+	// datasets reads the datasets of the account for the dataset step.
+	datasets playgroundDatasetSource
 
 	// nrql and userID let the wizard offer the models used in earlier runs when the
 	// account's model list cannot be read. Both are optional.
@@ -66,6 +67,7 @@ type playgroundWizardVariant struct {
 	provider     playgroundProvider
 	modelID      string
 	modelParams  []playgroundRunKV
+	paramDefs    []playgroundModelParameter
 	systemPrompt string
 	userPrompt   string
 }
@@ -252,7 +254,8 @@ func (w *playgroundWizard) askVariant(ctx context.Context, providers []playgroun
 		}
 
 		if choice == 0 {
-			v.provider, v.modelID, v.modelParams = prev.provider, prev.modelID, prev.modelParams
+			// The model is reused; its settings are asked again, starting from the previous values.
+			v.provider, v.modelID, v.modelParams, v.paramDefs = prev.provider, prev.modelID, prev.modelParams, prev.paramDefs
 		}
 	}
 
@@ -260,6 +263,10 @@ func (w *playgroundWizard) askVariant(ctx context.Context, providers []playgroun
 		if err := w.askModel(ctx, &v, providers, typesKnown); err != nil {
 			return v, err
 		}
+	}
+
+	if err := w.askParameters(&v); err != nil {
+		return v, err
 	}
 
 	if v.systemPrompt, err = w.askPrompt("System prompt (optional, leave empty to skip)", "system prompt", prevSystem(prev), false); err != nil {
@@ -329,7 +336,7 @@ func (w *playgroundWizard) askModel(ctx context.Context, v *playgroundWizardVari
 			}
 
 			v.modelID = models[mi].ModelID
-			v.modelParams = defaultModelParams(models[mi])
+			v.paramDefs = models[mi].Parameters
 
 			return nil
 		}
@@ -368,10 +375,6 @@ func (w *playgroundWizard) askModel(ctx context.Context, v *playgroundWizardVari
 	}
 
 	v.modelID = strings.TrimSpace(id)
-	v.modelParams = []playgroundRunKV{
-		{Key: "maxCompletionTokens", Value: playgroundDefaultMaxCompletionTokens},
-		{Key: "temperature", Value: playgroundDefaultTemperature},
-	}
 
 	return nil
 }
@@ -397,20 +400,9 @@ func (w *playgroundWizard) pastModels(ctx context.Context, provider playgroundPr
 	return past
 }
 
-// defaultModelParams sends the default of every parameter the model lists.
-func defaultModelParams(m playgroundModel) []playgroundRunKV {
-	out := []playgroundRunKV{}
-
-	for _, p := range m.Parameters {
-		if strings.TrimSpace(p.DefaultValue) != "" {
-			out = append(out, playgroundRunKV{Key: p.Key, Value: p.DefaultValue})
-		}
-	}
-
-	return out
-}
-
-// askPrompt asks for a prompt, offering to reuse the one of the previous variant.
+// askPrompt asks for a prompt, offering to reuse the one of the previous variant. The prompt is typed
+// on one line and finished with Enter. For a long or multi-line prompt, "@editor" opens the user's
+// editor and "@file:PATH" reads the prompt from a file.
 func (w *playgroundWizard) askPrompt(message, what, previous string, required bool) (string, error) {
 	if strings.TrimSpace(previous) != "" {
 		choice, err := w.prompt.Select(strings.ToUpper(what[:1])+what[1:],
@@ -424,13 +416,36 @@ func (w *playgroundWizard) askPrompt(message, what, previous string, required bo
 		}
 	}
 
+	hint := message + " (Enter to finish; @editor for a long prompt; @file:PATH to read a file)"
+
 	for {
-		text, err := w.prompt.Multiline(message)
+		typed, err := w.prompt.Input(hint, "", nil)
 		if err != nil {
 			return "", err
 		}
 
-		if strings.TrimSpace(text) == "" && required {
+		text := strings.TrimSpace(typed)
+
+		switch {
+		case strings.EqualFold(text, "@editor"):
+			text, err = w.prompt.Editor(fmt.Sprintf("Write the %s. Save and close the editor when you are done.", what), "", ".txt")
+			if err != nil {
+				return "", err
+			}
+
+			text = strings.TrimSpace(text)
+		case strings.HasPrefix(text, "@file:"):
+			data, readErr := os.ReadFile(strings.TrimSpace(strings.TrimPrefix(text, "@file:")))
+			if readErr != nil {
+				w.say("The file could not be read: %v", readErr)
+
+				continue
+			}
+
+			text = strings.TrimSpace(string(data))
+		}
+
+		if text == "" && required {
 			w.say("The %s cannot be empty.", what)
 
 			continue
@@ -442,7 +457,7 @@ func (w *playgroundWizard) askPrompt(message, what, previous string, required bo
 			continue
 		}
 
-		return strings.TrimSpace(text), nil
+		return text, nil
 	}
 }
 
@@ -454,56 +469,6 @@ type playgroundDatasetExample struct {
 	DatasetEntityGuid    string   `json:"datasetEntityGuid" yaml:"datasetEntityGuid"`
 	DatasetEntityVersion string   `json:"datasetEntityVersion,omitempty" yaml:"datasetEntityVersion,omitempty"`
 	Rows                 []string `json:"rows" yaml:"rows"`
-}
-
-func (w *playgroundWizard) askDataset() (*playgroundRunDataset, error) {
-	use, err := w.prompt.Confirm("Do you want to use a dataset?", false)
-	if err != nil || !use {
-		return nil, err
-	}
-
-	example := bytes.TrimRight(playgroundDatasetExampleJSON(), "\n")
-
-	f, err := os.OpenFile(w.datasetFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-
-	switch {
-	case err == nil:
-		_, werr := f.Write(append(append([]byte{}, example...), '\n'))
-		cerr := f.Close()
-
-		if err := errors.Join(werr, cerr); err != nil {
-			return nil, fmt.Errorf("failed to write %s: %w", w.datasetFile, err)
-		}
-
-		w.say("\nI wrote an example dataset file to %s:\n\n%s\n", w.datasetFile, example)
-		w.say("Edit it with your dataset's entity id and the ids of the rows to use. Find datasets with: newrelic aimonitoring dataset search")
-	case errors.Is(err, os.ErrExist):
-		w.say("\n%s already exists. It will be used as it is.", w.datasetFile)
-	default:
-		return nil, fmt.Errorf("failed to write %s: %w", w.datasetFile, err)
-	}
-
-	for {
-		ready, err := w.prompt.Confirm(fmt.Sprintf("Have you edited and saved %s?", w.datasetFile), true)
-		if err != nil {
-			return nil, err
-		}
-
-		if !ready {
-			w.say("Continuing without a dataset.")
-
-			return nil, nil
-		}
-
-		ds, problems := readPlaygroundDatasetFile(w.datasetFile)
-		if len(problems) == 0 {
-			return ds, nil
-		}
-
-		for _, problem := range problems {
-			w.say("%s: %s", w.datasetFile, problem)
-		}
-	}
 }
 
 // playgroundDatasetExampleJSON is the example dataset file, with its values to be replaced marked by < >.
@@ -637,7 +602,7 @@ func (w *playgroundWizard) askEvaluators(ctx context.Context) ([]string, error) 
 	}
 
 	kinds, err := w.prompt.MultiSelect("Which type of evaluators do you want to choose from? (space to select, Enter to confirm)",
-		[]string{"Managed (built-in)", "Custom (created in this account)"})
+		[]string{"Managed (built-in)", "Custom (created in this account)"}, 0, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -687,7 +652,7 @@ func (w *playgroundWizard) askEvaluators(ctx context.Context) ([]string, error) 
 		}
 	}
 
-	picked, err := w.prompt.MultiSelect("Evaluators (space to select, Enter to confirm)", labels)
+	picked, err := w.prompt.MultiSelect("Evaluators (space to select, Enter to confirm)", labels, 0, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -750,7 +715,7 @@ func (w *playgroundWizard) review(in playgroundRunInput) (playgroundRunInput, er
 
 			w.say("Saved to %s. Start it later with: newrelic aimonitoring playground run --file %s", path, path)
 		case 2:
-			edited, err := w.prompt.Editor("Edit the run (JSON). Save and close the editor when you are done.", string(text))
+			edited, err := w.prompt.Editor("Edit the run (JSON). Save and close the editor when you are done.", string(text), ".json")
 			if err != nil {
 				return in, err
 			}

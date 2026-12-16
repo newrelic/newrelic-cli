@@ -169,7 +169,7 @@ func runPlaygroundRun(ctx context.Context, path string, wait bool, timeout strin
 	}
 
 	if interactive {
-		wiz := &playgroundWizard{graph: graph, accountID: accountID, prompt: terminalPrompter{}, out: os.Stderr, datasetFile: playgroundDatasetExampleFile}
+		wiz := &playgroundWizard{graph: graph, accountID: accountID, prompt: terminalPrompter{}, out: os.Stderr, datasets: accountDatasets{accountID: accountID}}
 
 		// Optional: the models of earlier runs are offered when the model list cannot be read.
 		if uid, uerr := currentUserID(ctx); uerr == nil {
