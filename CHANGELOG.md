@@ -1,5 +1,10 @@
+<a name="v0.117.11"></a>
+## [v0.117.11] - 2026-12-16
+### Bug Fixes
+- **aimonitoring:** provide user with a more helpful message when datasets are not enabled ([#2048](https://github.com/newrelic/newrelic-cli/issues/2048))
+
 <a name="v0.117.10"></a>
-## [v0.117.10] - 2026-12-14
+## [v0.117.10] - 2026-12-15
 <a name="v0.117.9"></a>
 ## [v0.117.9] - 2026-12-14
 ### Bug Fixes
@@ -3052,7 +3057,8 @@
 - **profile:** Add listing of profiles to command
 - **profile:** Enable reading of profiles and use Region/APIKey from default profile
 
-[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.10...HEAD
+[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.11...HEAD
+[v0.117.11]: https://github.com/newrelic/newrelic-cli/compare/v0.117.10...v0.117.11
 [v0.117.10]: https://github.com/newrelic/newrelic-cli/compare/v0.117.9...v0.117.10
 [v0.117.9]: https://github.com/newrelic/newrelic-cli/compare/v0.117.8...v0.117.9
 [v0.117.8]: https://github.com/newrelic/newrelic-cli/compare/v0.117.7...v0.117.8
