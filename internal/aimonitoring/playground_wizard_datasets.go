@@ -28,9 +28,9 @@ const (
 	playgroundDatasetModeMultiTurn = "MULTI_TURN"
 )
 
-// playgroundDatasetRecord is one record, ready to be shown in a list.
+// playgroundDatasetRecord is one record, ready to be shown in a list. It has no id: a run refers
+// to a row by its position in the version, which is its place in the list.
 type playgroundDatasetRecord struct {
-	ID       int
 	Input    string
 	Expected string
 }
@@ -66,7 +66,7 @@ func toPlaygroundDatasetRecords(records []aimonitoring.AimDatasetRecord) []playg
 	out := make([]playgroundDatasetRecord, 0, len(records))
 
 	for _, r := range records {
-		out = append(out, playgroundDatasetRecord{ID: r.ID, Input: recordInputText(r.Input), Expected: r.Expected})
+		out = append(out, playgroundDatasetRecord{Input: recordInputText(r.Input), Expected: r.Expected})
 	}
 
 	return out

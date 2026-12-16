@@ -56,8 +56,8 @@ func defaultFakeDatasets() *fakeDatasets {
 		return out
 	}
 
-	rec := func(id int, in, exp string) playgroundDatasetRecord {
-		return playgroundDatasetRecord{ID: id, Input: in, Expected: exp}
+	rec := func(in, exp string) playgroundDatasetRecord {
+		return playgroundDatasetRecord{Input: in, Expected: exp}
 	}
 
 	return &fakeDatasets{
@@ -71,9 +71,9 @@ func defaultFakeDatasets() *fakeDatasets {
 			"D-ALPHA":  {v("V-ALPHA-1", "D-ALPHA", 1, 2, "")},
 		},
 		records: map[string][]playgroundDatasetRecord{
-			"D-REFUND|V-REFUND-2": {rec(1, "How much is refundable?", "Full refund"), rec(2, "Cancel my order", ""), rec(3, "Late delivery", "Partial"),
-				rec(4, "Wrong item", "Exchange"), rec(5, "Damaged", "Refund"), rec(6, "Lost parcel", "Refund")},
-			"D-REFUND|V-REFUND-1": {rec(1, "old one", "")},
+			"D-REFUND|V-REFUND-2": {rec("How much is refundable?", "Full refund"), rec("Cancel my order", ""), rec("Late delivery", "Partial"),
+				rec("Wrong item", "Exchange"), rec("Damaged", "Refund"), rec("Lost parcel", "Refund")},
+			"D-REFUND|V-REFUND-1": {rec("old one", "")},
 		},
 	}
 }
@@ -563,7 +563,7 @@ func TestDatasetPickedFromTheAccount(t *testing.T) {
 	assert.Equal(t, "#1  Cancel my order", rows[1], "no expected text, none shown")
 
 	assert.Equal(t, &playgroundRunDataset{DatasetEntityGuid: "D-REFUND", DatasetEntityVersion: "V-REFUND-2", Rows: []string{"0", "2"}}, ds,
-		"the positions 0 and 2 are sent, not the record ids 1 and 3: the service reads rows as 0-based positions in the version")
+		"the positions 0 and 2 are sent: the service reads rows as 0-based positions in the version")
 	assert.Equal(t, []int{playgroundDatasetRecordsShown}, fake.limits)
 	assert.Contains(t, out.String(), "Showing the first 6 of 7 records", "the list is shorter than the version's record count")
 }
