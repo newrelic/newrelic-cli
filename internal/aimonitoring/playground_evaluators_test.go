@@ -140,6 +140,20 @@ func TestManagedEvaluators(t *testing.T) {
 		assert.NotContains(t, ids, "TOPIC_CONTROL")
 	})
 
+	t.Run("a skipped evaluator is left out even when it is switched on", func(t *testing.T) {
+		f := defaultEvalFake(t)
+		f.entityJSON = managedJSON(
+			managedItem("TOXICITY", true),
+			managedItem("TOPIC_CONTROL", true),
+			managedItem("topic_control", nil),
+		)
+
+		got, err := listManagedPlaygroundEvaluators(context.Background(), f.run, 42)
+		require.NoError(t, err)
+		require.Len(t, got, 1, "the service drops TOPIC_CONTROL from a run without a word, and the UI hides it")
+		assert.Equal(t, "TOXICITY", got[0].ID)
+	})
+
 	t.Run("looks the config up by account", func(t *testing.T) {
 		f := defaultEvalFake(t)
 		_, err := listManagedPlaygroundEvaluators(context.Background(), f.run, 42)
