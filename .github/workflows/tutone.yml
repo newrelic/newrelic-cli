@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     container: golang:1.26-bullseye
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26  # v3
 
       - name: Set up git user
         run: |
@@ -23,7 +23,7 @@ jobs:
           NEW_RELIC_API_KEY: ${{ secrets.NEW_RELIC_API_KEY }}
 
       - name: Create Pull Request
-        uses: peter-evans/create-pull-request@v3
+        uses: peter-evans/create-pull-request@18f7dc018cc2cd597073088f7c7591b9d1c02672  # v3
         with:
           token: ${{ secrets.DEV_TOOLKIT_TOKEN }}
           commit-message: 'chore(tutone): update generated code'

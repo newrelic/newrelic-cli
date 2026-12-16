@@ -1,5 +1,42 @@
+<a name="v0.117.10"></a>
+## [v0.117.10] - 2026-12-14
+<a name="v0.117.9"></a>
+## [v0.117.9] - 2026-12-14
+### Bug Fixes
+- **security:** bump Go to 1.26.12, golang.org/x/net to 0.65.0 and release tooling deps ([#2044](https://github.com/newrelic/newrelic-cli/issues/2044))
+
+<a name="v0.117.8"></a>
+## [v0.117.8] - 2026-12-10
+### Bug Fixes
+- **aimonitoring:** add the `aimonitoring dataset create-json` sub-command ([#1956](https://github.com/newrelic/newrelic-cli/issues/1956))
+
+<a name="v0.117.7"></a>
+## [v0.117.7] - 2026-12-10
+<a name="v0.117.6"></a>
+## [v0.117.6] - 2026-12-08
+### Bug Fixes
+- **deps:** bump alpine 3.24 -> 3.25.0 ([#1902](https://github.com/newrelic/newrelic-cli/issues/1902))
+
+### Documentation Updates
+- **readme:** remove the Snap package from the supported install methods ([#2037](https://github.com/newrelic/newrelic-cli/issues/2037))
+
+<a name="v0.117.5"></a>
+## [v0.117.5] - 2026-12-07
+### Bug Fixes
+- **build:** make the recipes.zip check fail closed, and pin the build's tools and actions ([#1991](https://github.com/newrelic/newrelic-cli/issues/1991))
+
+<a name="v0.117.4"></a>
+## [v0.117.4] - 2026-12-02
+### Bug Fixes
+- **release:** sign the Windows exe inside goreleaser so the zip, checksums, .sig and Scoop manifest all describe the signed binary ([#1968](https://github.com/newrelic/newrelic-cli/issues/1968))
+
+<a name="v0.117.3"></a>
+## [v0.117.3] - 2026-12-01
+### Bug Fixes
+- **security:** bump Go to 1.26.11 and otel to 1.47.0 ([#1965](https://github.com/newrelic/newrelic-cli/issues/1965))
+
 <a name="v0.117.2"></a>
-## [v0.117.2] - 2026-11-25
+## [v0.117.2] - 2026-11-29
 <a name="v0.117.1"></a>
 ## [v0.117.1] - 2026-11-24
 <a name="v0.117.0"></a>
@@ -3015,7 +3052,15 @@
 - **profile:** Add listing of profiles to command
 - **profile:** Enable reading of profiles and use Region/APIKey from default profile
 
-[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.2...HEAD
+[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.10...HEAD
+[v0.117.10]: https://github.com/newrelic/newrelic-cli/compare/v0.117.9...v0.117.10
+[v0.117.9]: https://github.com/newrelic/newrelic-cli/compare/v0.117.8...v0.117.9
+[v0.117.8]: https://github.com/newrelic/newrelic-cli/compare/v0.117.7...v0.117.8
+[v0.117.7]: https://github.com/newrelic/newrelic-cli/compare/v0.117.6...v0.117.7
+[v0.117.6]: https://github.com/newrelic/newrelic-cli/compare/v0.117.5...v0.117.6
+[v0.117.5]: https://github.com/newrelic/newrelic-cli/compare/v0.117.4...v0.117.5
+[v0.117.4]: https://github.com/newrelic/newrelic-cli/compare/v0.117.3...v0.117.4
+[v0.117.3]: https://github.com/newrelic/newrelic-cli/compare/v0.117.2...v0.117.3
 [v0.117.2]: https://github.com/newrelic/newrelic-cli/compare/v0.117.1...v0.117.2
 [v0.117.1]: https://github.com/newrelic/newrelic-cli/compare/v0.117.0...v0.117.1
 [v0.117.0]: https://github.com/newrelic/newrelic-cli/compare/v0.116.4...v0.117.0

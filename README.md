@@ -113,13 +113,7 @@ msiexec.exe /qn /i "$env:TEMP\NewRelicCLIInstaller.msi" | Out-Null; `
 
 `curl -Ls https://download.newrelic.com/install/newrelic-cli/scripts/install.sh | bash`
 
-#### Snapcraft
-
-Linux binaries can be installed via [Snapcraft](https://snapcraft.io/). With the `snapd` daemon installed, run:
-
-```
-sudo snap install newrelic-cli
-```
+> **Note:** The Snap package is no longer published. If you installed the CLI with `snap install`, you have version 0.68.7 (released May 2023, the last Snap release) and will not receive updates. Run `sudo snap remove newrelic-cli` and reinstall using one of the methods above.
 
 ### Pre-built binaries
 
@@ -255,12 +249,17 @@ make recipes
 
 Recipe files are stored in `internal/install/recipes/files`. Once files have been
 fetched, they will be included in future CLI builds. If a particular version of
-the recipe library is desired, the archive download URL can be passed to the make
-target via the `RECIPES_ARCHIVE_URL` option:
+the recipe library is desired, its version can be passed to the make target via the
+`RECIPE_ARCHIVE_VERSION` option:
 
 ```
-make recipes RECIPES_ARCHIVE_URL=https://github.com/newrelic/open-install-library/releases/download/v0.50.0/recipes.zip
+make recipes RECIPE_ARCHIVE_VERSION=v0.117.4
 ```
+
+The download is checked against the SHA-256 published with the same release of
+[open-install-library](https://github.com/newrelic/open-install-library/releases)
+(`recipes.zip.sha256`), and the build stops if that file is missing or does not
+match. Only releases that publish one can be used.
 
 To clean recipe files, use the `recipes-clean` target:
 

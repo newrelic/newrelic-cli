@@ -20,12 +20,23 @@ export NEW_RELIC_ACCOUNT_ID="your-account-id"
   - `--since` — how far back to look (default `7 days ago`)
 - **`newrelic aimonitoring dataset search`** — list the AI Monitoring datasets you have access to
   - `--name` — only show datasets whose name contains this value (case-insensitive)
+- **`newrelic aimonitoring dataset create-csv`** — create a dataset in the current account from a CSV file
+  - `--name`, `--mode` (`TEXT` or `SINGLE_TURN`), `--file`, `--input-cols` — the dataset name, record mode, CSV file and the columns that make up each record's input (exactly one for `TEXT`; all required)
+  - `--expected-col`, `--context-col` — the columns holding each record's expected output and context
+  - `--description` — a description of the dataset's purpose
+- **`newrelic aimonitoring dataset create-json`** — create a dataset in the current account from a JSON file of records
+  - `--name`, `--mode` (`TEXT`, `SINGLE_TURN` or `MULTI_TURN`), `--file` — the dataset name, record mode and records file (all required)
+  - `--description` — a description of the dataset's purpose
 - **`newrelic aimonitoring dataset delete`** — permanently delete a dataset and all of its versions
   - `--id` — the dataset to delete (required)
   - `--yes` — skip the confirmation prompt
 - **`newrelic aimonitoring dataset delete-version`** — permanently delete one version of a dataset
   - `--id`, `--version-id` — the dataset and the version to delete (both required)
   - `--yes` — skip the confirmation prompt
+- **`newrelic aimonitoring dataset records`** — get the records of a dataset version
+  - `--id`, `--version-id` — the dataset and the version to read (both required)
+  - `--record-ids` — only return these record IDs, comma-separated
+  - `--limit` — the maximum number of records to return (default `0`, every record)
 - **`newrelic aimonitoring dataset-version list`** — list every version of a dataset
   - `--dataset-id` — the dataset to list versions for (required, get it from `dataset search`)
 
@@ -87,6 +98,59 @@ newrelic aimonitoring dataset search --name "My Dataset"
 ]
 ```
 
+### `aimonitoring dataset create-csv` - Create a dataset from a CSV file
+
+Creates a dataset scoped to the current account (`NEW_RELIC_ACCOUNT_ID` / `--accountId`). `--file` must have a header row; each following row becomes one record. Every column named by the `--input-cols`, `--expected-col` and `--context-col` arguments must appear in the header.
+
+**Flags:** `--name`, `--mode`, `--file`, `--input-cols` (required), `--expected-col`, `--context-col`, `--description` (optional).
+
+`--mode TEXT` takes exactly one input column; `--mode SINGLE_TURN` takes one or more, comma-separated. Column names must match the header exactly, so quote names that contain spaces. For example, given this `support.csv`:
+
+```csv
+user question,product,answer,docs
+How do I find slow transactions?,APM,Open the Transactions page and sort by time,https://docs.newrelic.com/docs/apm
+How do I search logs?,Logs,Use the Logs UI query bar,https://docs.newrelic.com/docs/logs
+```
+
+import it with two input columns:
+
+```bash
+newrelic aimonitoring dataset create-csv --name "Support Questions" --mode SINGLE_TURN --file support.csv \
+  --input-cols "user question,product" --expected-col answer --context-col docs
+```
+
+**Response:**
+
+```json
+{
+  "datasetId": "MTIzfEFJTXxEQVRBU0VUfDE",
+  "versionId": "MTIzfEFJTXxEQVRBU0VUX1ZFUlNJT058MQ"
+}
+```
+
+### `aimonitoring dataset create-json` - Create a dataset from a JSON file
+
+Creates a dataset scoped to the current account (`NEW_RELIC_ACCOUNT_ID` / `--accountId`). `--file` must contain a JSON array of records; each record needs an `input` and may have `expected`, `context` and `additionalFields` (an object). For `TEXT`, `input` is a string; for `SINGLE_TURN` and `MULTI_TURN` it is an array of turns, each an object of template variables. Unknown fields are rejected so typos fail before anything is sent.
+
+**Flags:** `--name`, `--mode`, `--file` (required), `--description` (optional).
+
+```json
+[{ "input": "What is New Relic?", "expected": "An observability platform" }]
+```
+
+```bash
+newrelic aimonitoring dataset create-json --name "My Dataset" --mode TEXT --file records.json
+```
+
+**Response:**
+
+```json
+{
+  "datasetId": "MTIzfEFJTXxEQVRBU0VUfDE",
+  "versionId": "MTIzfEFJTXxEQVRBU0VUX1ZFUlNJT058MQ"
+}
+```
+
 ### `aimonitoring dataset-version list` - List the versions of a dataset
 
 Lists every version of the given dataset, ordered by version number.
@@ -110,6 +174,32 @@ newrelic aimonitoring dataset-version list --dataset-id "MTIzfEFJTXxVRBU0VUfDE"
     "recordCount": 69,
     "variables": ["input"],
     "metadata": { "createdAt": 1793815928536, "updatedAt": 1793815928713 }
+  }
+]
+```
+
+### `aimonitoring dataset records` - Get the records of a dataset version
+
+Returns the records of the given dataset version, following `nextCursor` so every page is returned. The records API has no limit argument, so `--limit` is applied client-side: paging stops once enough records have been fetched.
+
+**Flags:** `--id`, `--version-id` (required, get the version ID from `dataset-version list`), `--record-ids`, `--limit` (optional).
+
+```bash
+newrelic aimonitoring dataset records --id <datasetId> --version-id <versionId>
+newrelic aimonitoring dataset records --id <datasetId> --version-id <versionId> --record-ids 1,2,3
+newrelic aimonitoring dataset records --id <datasetId> --version-id <versionId> --limit 10
+```
+
+**Response:**
+
+```json
+[
+  {
+    "id": 1,
+    "input": { "question": "What is New Relic?" },
+    "expected": "An observability platform.",
+    "context": "product FAQ",
+    "additionalFields": { "source": "csv" }
   }
 ]
 ```
@@ -182,8 +272,11 @@ internal/aimonitoring/
 ├── command_events.go                # events command
 ├── command_application.go           # application search command
 ├── command_dataset_search.go        # dataset search command
+├── command_dataset_create_csv.go    # dataset create-csv command
+├── command_dataset_create_json.go   # dataset create-json command
 ├── command_dataset_delete.go        # dataset delete command
 ├── command_dataset_delete_version.go # dataset delete-version command
+├── command_dataset_records.go       # dataset records command
 ├── helpers.go                       # shared helpers (confirmation prompt)
 ├── command_dataset_version_list.go  # dataset-version list command
 ├── entity_search.go                 # paginated EntityManagement entitySearch helper
@@ -191,8 +284,11 @@ internal/aimonitoring/
 ├── command_events_test.go
 ├── command_application_test.go
 ├── command_dataset_search_test.go
+├── command_dataset_create_csv_test.go
+├── command_dataset_create_json_test.go
 ├── command_dataset_delete_test.go
 ├── command_dataset_delete_version_test.go
+├── command_dataset_records_test.go
 └── command_dataset_version_list_test.go
 ```
 
