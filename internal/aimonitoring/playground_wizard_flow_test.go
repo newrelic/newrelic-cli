@@ -442,6 +442,41 @@ func TestPromptFromAFile(t *testing.T) {
 	assert.Equal(t, "from a file\nsecond line", got)
 }
 
+func TestPromptFileWrittenWithoutAPathAsksForIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.txt")
+	require.NoError(t, os.WriteFile(path, []byte("asked for the path\n"), 0o600))
+
+	for _, typed := range []string{"@file", "@FILE", "@file:", "  @file  "} {
+		w, p, _ := promptWizard(t, []step{in("User prompt", typed), in("File to read the user prompt from", path)})
+
+		got, err := w.askPrompt("User prompt", "user prompt", "", true)
+		require.NoError(t, err, typed)
+		assert.Equal(t, "asked for the path", got, typed)
+		assert.Empty(t, p.steps, typed)
+	}
+}
+
+func TestPromptFileWithASpaceInsteadOfAColon(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.txt")
+	require.NoError(t, os.WriteFile(path, []byte("space form"), 0o600))
+
+	w, p, _ := promptWizard(t, []step{in("User prompt", "@file "+path)})
+
+	got, err := w.askPrompt("User prompt", "user prompt", "", true)
+	require.NoError(t, err)
+	assert.Equal(t, "space form", got)
+	assert.Empty(t, p.steps, "no second question: the path was given")
+}
+
+func TestTextThatOnlyStartsWithFileIsStillAPrompt(t *testing.T) {
+	for _, text := range []string{"@filename is wrong", "file a report", "@files"} {
+		assert.False(t, isFilePromptRequest(text), text)
+	}
+
+	assert.Equal(t, "/tmp/a b.txt", promptFilePath("@file:/tmp/a b.txt"))
+	assert.Equal(t, "", promptFilePath("@file"))
+}
+
 func TestPromptFileThatCannotBeReadAsksAgain(t *testing.T) {
 	w, p, out := promptWizard(t, []step{in("User prompt", "@file:/nonexistent/p.txt"), in("User prompt", "typed instead")})
 

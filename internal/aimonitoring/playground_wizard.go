@@ -400,6 +400,20 @@ func (w *playgroundWizard) pastModels(ctx context.Context, provider playgroundPr
 	return past
 }
 
+// isFilePromptRequest tells "@file", "@file:PATH" and "@file PATH" from ordinary text.
+func isFilePromptRequest(text string) bool {
+	lower := strings.ToLower(text)
+
+	return lower == "@file" || strings.HasPrefix(lower, "@file:") || strings.HasPrefix(lower, "@file ")
+}
+
+// promptFilePath returns the path written after "@file", or "" when there is none.
+func promptFilePath(text string) string {
+	rest := strings.TrimSpace(text[len("@file"):])
+
+	return strings.TrimSpace(strings.TrimPrefix(rest, ":"))
+}
+
 // askPrompt asks for a prompt, offering to reuse the one of the previous variant. The prompt is typed
 // on one line and finished with Enter. For a long or multi-line prompt, "@editor" opens the user's
 // editor and "@file:PATH" reads the prompt from a file.
@@ -434,8 +448,26 @@ func (w *playgroundWizard) askPrompt(message, what, previous string, required bo
 			}
 
 			text = strings.TrimSpace(text)
-		case strings.HasPrefix(text, "@file:"):
-			data, readErr := os.ReadFile(strings.TrimSpace(strings.TrimPrefix(text, "@file:")))
+		case isFilePromptRequest(text):
+			path := promptFilePath(text)
+
+			// "@file" on its own: ask for the path.
+			if path == "" {
+				path, err = w.prompt.Input("File to read the "+what+" from", "", func(s string) error {
+					if strings.TrimSpace(s) == "" {
+						return errors.New("a file path is required")
+					}
+
+					return nil
+				})
+				if err != nil {
+					return "", err
+				}
+
+				path = strings.TrimSpace(path)
+			}
+
+			data, readErr := os.ReadFile(path)
 			if readErr != nil {
 				w.say("The file could not be read: %v", readErr)
 
