@@ -179,8 +179,49 @@ func recordLabel(position int, r playgroundDatasetRecord) string {
 	return label
 }
 
+// datasetVariableNames are the {{variables}} the rows of a dataset can fill: one per column of a
+// single-turn dataset, and {{input}} for a text dataset.
+func datasetVariableNames(d dataset) []string {
+	if len(d.Variables) > 0 {
+		return d.Variables
+	}
+
+	if strings.EqualFold(d.Mode, "TEXT") {
+		return []string{"input"}
+	}
+
+	return nil
+}
+
+// promptVariableSet is the set of {{variables}} the prompts of the variations use.
+func promptVariableSet(variations []playgroundRunVariation) map[string]bool {
+	used := map[string]bool{}
+
+	for _, v := range variations {
+		for _, m := range v.Messages {
+			for _, match := range playgroundVariablePattern.FindAllStringSubmatch(m.Content, -1) {
+				used[match[1]] = true
+			}
+		}
+	}
+
+	return used
+}
+
+// anyUsed reports whether one of the names is in the set.
+func anyUsed(names []string, used map[string]bool) bool {
+	for _, n := range names {
+		if used[n] {
+			return true
+		}
+	}
+
+	return false
+}
+
 // askDataset offers the datasets of the account. It returns nil when the user does not want one.
-func (w *playgroundWizard) askDataset() (*playgroundRunDataset, error) {
+// The variations are the prompts of the run, used to check that the dataset rows would be used at all.
+func (w *playgroundWizard) askDataset(variations []playgroundRunVariation) (*playgroundRunDataset, error) {
 	use, err := w.prompt.Confirm("Do you want to use a dataset?", false)
 	if err != nil || !use {
 		return nil, err
@@ -226,6 +267,24 @@ func (w *playgroundWizard) askDataset() (*playgroundRunDataset, error) {
 	}
 
 	chosen := usable[di]
+
+	// Like the playground UI, a dataset none of whose columns appears in a prompt is not sent: its rows
+	// would not change what is asked, and every row would run the same prompt.
+	if vars := datasetVariableNames(chosen); len(vars) > 0 && !anyUsed(vars, promptVariableSet(variations)) {
+		w.say("\nNone of your prompts uses a variable of this dataset, so its rows would not change what is sent. The dataset has: %s.", strings.Join(vars, ", "))
+		w.say("Put one of them in a prompt, for example {{%s}}.", vars[0])
+
+		keep, err := w.prompt.Confirm("Use the dataset anyway?", false)
+		if err != nil {
+			return nil, err
+		}
+
+		if !keep {
+			w.say("Continuing without the dataset, as the playground does.")
+
+			return nil, nil
+		}
+	}
 
 	versions, err := w.datasets.Versions(chosen.ID)
 	if err != nil {

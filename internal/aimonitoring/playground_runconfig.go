@@ -363,6 +363,10 @@ func buildPlaygroundRunInput(cfg playgroundRunConfig, file string, providers []p
 		}
 	}
 
+	if hasDataset && len(cfg.Inputs) > 0 {
+		add("inputs", "the config has both inputs and a dataset: the service would use only the inputs and ignore the dataset's rows, so keep one of them")
+	}
+
 	providerNames := make([]string, len(providers))
 	for i, p := range providers {
 		providerNames[i] = p.Name

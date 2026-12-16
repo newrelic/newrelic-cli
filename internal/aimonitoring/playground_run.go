@@ -6,9 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
+	"unicode/utf16"
 
 	"gopkg.in/yaml.v2"
 )
@@ -206,7 +207,7 @@ func validatePlaygroundRunInput(in playgroundRunInput) error {
 			return fmt.Errorf("%s: modelId is required", where)
 		}
 
-		if utf8.RuneCountInString(v.LabelName) > playgroundMaxVariantLabelChars {
+		if utf16Len(v.LabelName) > playgroundMaxVariantLabelChars {
 			return fmt.Errorf("%s: labelName is longer than %d characters", where, playgroundMaxVariantLabelChars)
 		}
 
@@ -225,7 +226,7 @@ func validatePlaygroundRunInput(in playgroundRunInput) error {
 				hasUser = true
 			}
 
-			n := utf8.RuneCountInString(m.Content)
+			n := utf16Len(m.Content)
 			if n > playgroundMaxBlockChars {
 				return fmt.Errorf("%s: message %d is longer than %d characters", where, j+1, playgroundMaxBlockChars)
 			}
@@ -257,12 +258,13 @@ func validatePlaygroundRunInput(in playgroundRunInput) error {
 	}
 
 	if in.Dataset != nil {
-		if strings.TrimSpace(in.Dataset.DatasetEntityGuid) == "" {
-			return errors.New("dataset: datasetEntityGuid is required")
+		if err := validateRunDataset(*in.Dataset); err != nil {
+			return err
 		}
 
-		if len(in.Dataset.Rows) == 0 {
-			return errors.New("dataset: rows needs at least one row id")
+		// The service takes typed inputs as the run's rows and then does not read the dataset's rows at all.
+		if len(in.Inputs) > 0 {
+			return errors.New("the run has both inputs and a dataset: the service would use only the inputs and ignore the dataset's rows, so keep one of them")
 		}
 	}
 
@@ -418,4 +420,45 @@ func loadStartedRunMeta(ctx context.Context, nrql playgroundNRQLFunc, runID stri
 			return meta, sleepErr
 		}
 	}
+}
+
+// utf16Len counts a text the way the service and the playground UI do: in UTF-16 units, so a character
+// outside the basic plane (an emoji, for example) counts as two.
+func utf16Len(s string) int { return len(utf16.Encode([]rune(s))) }
+
+// validateRunDataset checks the dataset reference of a run the way the service reads it: the dataset and its
+// version are required, and 1 to 5 rows are 0-based positions in the version, each once.
+func validateRunDataset(ds playgroundRunDataset) error {
+	if strings.TrimSpace(ds.DatasetEntityGuid) == "" {
+		return errors.New("dataset: datasetEntityGuid is required")
+	}
+
+	if strings.TrimSpace(ds.DatasetEntityVersion) == "" {
+		return errors.New("dataset: datasetEntityVersion is required (the id of the dataset's version, as listed by dataset-version list)")
+	}
+
+	if len(ds.Rows) == 0 {
+		return errors.New("dataset: rows needs at least one row position")
+	}
+
+	if len(ds.Rows) > playgroundMaxDatasetRows {
+		return fmt.Errorf("dataset: a run can use at most %d rows, the file lists %d", playgroundMaxDatasetRows, len(ds.Rows))
+	}
+
+	seen := map[int]bool{}
+
+	for i, r := range ds.Rows {
+		n, err := strconv.Atoi(strings.TrimSpace(r))
+		if err != nil || n < 0 {
+			return fmt.Errorf("dataset: rows[%d] %q is not a row position: use a whole number from 0 (0 is the first row of the version)", i, r)
+		}
+
+		if seen[n] {
+			return fmt.Errorf("dataset: rows[%d] repeats row %d", i, n)
+		}
+
+		seen[n] = true
+	}
+
+	return nil
 }

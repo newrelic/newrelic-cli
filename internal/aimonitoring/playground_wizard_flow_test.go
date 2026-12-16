@@ -78,6 +78,9 @@ func defaultFakeDatasets() *fakeDatasets {
 	}
 }
 
+// usesInput is one variation whose prompt uses {{input}}, a variable of the test datasets.
+var usesInput = []playgroundRunVariation{{Messages: []playgroundRunMessage{{"USER", "Answer: {{input}}"}}}}
+
 // ---------------------------------------------------------------------------
 // Steps used by many flows
 // ---------------------------------------------------------------------------
@@ -521,7 +524,7 @@ func TestPromptEditorCancelled(t *testing.T) {
 func TestDatasetDeclined(t *testing.T) {
 	w, _, _ := promptWizard(t, []step{conf("use a dataset", false)})
 
-	ds, err := w.askDataset()
+	ds, err := w.askDataset(usesInput)
 	require.NoError(t, err)
 	assert.Nil(t, ds)
 }
@@ -552,7 +555,7 @@ func TestDatasetPickedFromTheAccount(t *testing.T) {
 		onMulti: func(options []string) []int { rows = options; return []int{0, 2} },
 	}
 
-	ds, err := w.askDataset()
+	ds, err := w.askDataset(usesInput)
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{"alpha text · v1", "Refund Eval · v2 · input, expected"}, offered, "sorted by name; the multi-turn dataset is not offered")
@@ -568,6 +571,73 @@ func TestDatasetPickedFromTheAccount(t *testing.T) {
 	assert.Contains(t, out.String(), "Showing the first 6 of 7 records", "the list is shorter than the version's record count")
 }
 
+func TestDatasetWarnsWhenNoPromptUsesItsVariables(t *testing.T) {
+	noPlaceholder := []playgroundRunVariation{{Messages: []playgroundRunMessage{{"USER", "say hello"}}}}
+
+	t.Run("declined: continues without the dataset, as the playground does", func(t *testing.T) {
+		w, p, out := promptWizard(t, []step{conf("use a dataset", true), sel("Dataset", 1), conf("Use the dataset anyway", false)})
+
+		ds, err := w.askDataset(noPlaceholder)
+		require.NoError(t, err)
+		assert.Nil(t, ds)
+		assert.Empty(t, p.steps, "no version or record questions after declining")
+		assert.Contains(t, out.String(), "None of your prompts uses a variable of this dataset")
+		assert.Contains(t, out.String(), "The dataset has: input, expected.")
+		assert.Contains(t, out.String(), "{{input}}")
+		assert.Contains(t, out.String(), "without the dataset")
+	})
+
+	t.Run("kept anyway: goes on to the version and the records", func(t *testing.T) {
+		w, _, _ := promptWizard(t, []step{
+			conf("use a dataset", true), sel("Dataset", 1), conf("Use the dataset anyway", true),
+			sel("Version of", 0), multi("Records to run", []int{0}),
+		})
+
+		ds, err := w.askDataset(noPlaceholder)
+		require.NoError(t, err)
+		require.NotNil(t, ds)
+		assert.Equal(t, []string{"0"}, ds.Rows)
+	})
+
+	t.Run("a prompt that names a different variable still warns", func(t *testing.T) {
+		other := []playgroundRunVariation{{Messages: []playgroundRunMessage{{"USER", "Question: {{question}}"}}}}
+		w, _, out := promptWizard(t, []step{conf("use a dataset", true), sel("Dataset", 1), conf("Use the dataset anyway", false)})
+
+		_, err := w.askDataset(other)
+		require.NoError(t, err)
+		assert.Contains(t, out.String(), "None of your prompts uses a variable")
+	})
+
+	t.Run("a prompt that uses one of the variables does not warn", func(t *testing.T) {
+		w, _, out := promptWizard(t, []step{conf("use a dataset", true), sel("Dataset", 1), sel("Version of", 0), multi("Records to run", []int{0})})
+
+		_, err := w.askDataset([]playgroundRunVariation{{Messages: []playgroundRunMessage{{"USER", "Is {{expected}} right for {{input}}?"}}}})
+		require.NoError(t, err)
+		assert.NotContains(t, out.String(), "None of your prompts")
+	})
+
+	t.Run("a text dataset has the variable input", func(t *testing.T) {
+		assert.Equal(t, []string{"input"}, datasetVariableNames(dataset{Mode: "TEXT"}))
+		assert.Equal(t, []string{"a", "b"}, datasetVariableNames(dataset{Mode: "SINGLE_TURN", Variables: []string{"a", "b"}}))
+		assert.Empty(t, datasetVariableNames(dataset{Mode: "SINGLE_TURN"}), "unknown variables: no warning is possible")
+	})
+}
+
+func TestDatasetWarningIsSkippedWhenTheVariablesAreUnknown(t *testing.T) {
+	fake := defaultFakeDatasets()
+	fake.datasets = []dataset{{ID: "D-X", Name: "x", Mode: "SINGLE_TURN", LatestVersion: 1, LatestVersionID: "V-X"}}
+	fake.versions = map[string][]datasetVersion{"D-X": {{ID: "V-X", AimDataset: "D-X", Version: 1}}}
+	fake.records = map[string][]playgroundDatasetRecord{"D-X|V-X": {{Input: "a"}}}
+
+	w, _, out := promptWizard(t, []step{conf("use a dataset", true), sel("Dataset", 0), sel("Version of", 0), multi("Records to run", []int{0})})
+	w.datasets = fake
+
+	ds, err := w.askDataset([]playgroundRunVariation{{Messages: []playgroundRunMessage{{"USER", "no placeholder"}}}})
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+	assert.NotContains(t, out.String(), "None of your prompts")
+}
+
 func TestDatasetAnOlderVersionCanBePinned(t *testing.T) {
 	w, _, _ := promptWizard(t, []step{
 		conf("use a dataset", true),
@@ -576,7 +646,7 @@ func TestDatasetAnOlderVersionCanBePinned(t *testing.T) {
 		multi("Records to run", []int{0}),
 	})
 
-	ds, err := w.askDataset()
+	ds, err := w.askDataset(usesInput)
 	require.NoError(t, err)
 	assert.Equal(t, "V-REFUND-1", ds.DatasetEntityVersion)
 	assert.Equal(t, []string{"0"}, ds.Rows)
@@ -592,7 +662,7 @@ func TestDatasetAtMostFiveRecordsAreTaken(t *testing.T) {
 		multi("Records to run", []int{0, 1, 2, 3, 4}),
 	})
 
-	ds, err := w.askDataset()
+	ds, err := w.askDataset(usesInput)
 	require.NoError(t, err)
 	assert.Empty(t, p.steps)
 	assert.Len(t, ds.Rows, 5)
@@ -627,7 +697,7 @@ func TestDatasetEdgeCases(t *testing.T) {
 				w.prompt.(*scriptedPrompter).steps = []step{conf("use a dataset", true), sel("Dataset", 0)}
 			}
 
-			ds, err := w.askDataset()
+			ds, err := w.askDataset(usesInput)
 			require.NoError(t, err)
 			assert.Nil(t, ds)
 			assert.Contains(t, out.String(), tc.want)
@@ -642,7 +712,7 @@ func TestDatasetReadFailuresAreErrors(t *testing.T) {
 	w, _, _ := promptWizard(t, []step{conf("use a dataset", true)})
 	w.datasets = fake
 
-	_, err := w.askDataset()
+	_, err := w.askDataset(usesInput)
 	assert.ErrorContains(t, err, "failed to read the datasets")
 	assert.ErrorContains(t, err, "503")
 }
@@ -651,7 +721,7 @@ func TestDatasetNotAvailableContinuesWithoutOne(t *testing.T) {
 	w, _, out := promptWizard(t, []step{conf("use a dataset", true)})
 	w.datasets = nil
 
-	ds, err := w.askDataset()
+	ds, err := w.askDataset(usesInput)
 	require.NoError(t, err)
 	assert.Nil(t, ds)
 	assert.Contains(t, out.String(), "cannot be read here")

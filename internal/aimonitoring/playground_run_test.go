@@ -103,9 +103,35 @@ func TestValidatePlaygroundRunInput(t *testing.T) {
 				in.Inputs[i].InputID = string(rune('a' + i))
 			}
 		}, "at most 5 inputs"},
-		"duplicate input":             {func(in *playgroundRunInput) { in.Inputs = append(in.Inputs, in.Inputs[0]) }, "inputId"},
-		"dataset no guid":             {func(in *playgroundRunInput) { in.Dataset = &playgroundRunDataset{Rows: []string{"r"}} }, "datasetEntityGuid"},
-		"dataset no rows":             {func(in *playgroundRunInput) { in.Dataset = &playgroundRunDataset{DatasetEntityGuid: "g"} }, "rows"},
+		"duplicate input": {func(in *playgroundRunInput) { in.Inputs = append(in.Inputs, in.Inputs[0]) }, "inputId"},
+		"dataset no guid": {func(in *playgroundRunInput) {
+			in.Dataset = &playgroundRunDataset{DatasetEntityVersion: "v", Rows: []string{"0"}}
+		}, "datasetEntityGuid"},
+		"dataset no rows": {func(in *playgroundRunInput) {
+			in.Dataset = &playgroundRunDataset{DatasetEntityGuid: "g", DatasetEntityVersion: "v"}
+		}, "rows"},
+		"dataset no version": {func(in *playgroundRunInput) {
+			in.Dataset = &playgroundRunDataset{DatasetEntityGuid: "g", Rows: []string{"0"}}
+		}, "datasetEntityVersion is required"},
+		"dataset too many rows": {func(in *playgroundRunInput) {
+			in.Inputs = nil
+			in.Dataset = &playgroundRunDataset{DatasetEntityGuid: "g", DatasetEntityVersion: "v", Rows: []string{"0", "1", "2", "3", "4", "5"}}
+		}, "at most 5 rows"},
+		"dataset row is an id name": {func(in *playgroundRunInput) {
+			in.Inputs = nil
+			in.Dataset = &playgroundRunDataset{DatasetEntityGuid: "g", DatasetEntityVersion: "v", Rows: []string{"r1"}}
+		}, "is not a row position"},
+		"dataset negative row": {func(in *playgroundRunInput) {
+			in.Inputs = nil
+			in.Dataset = &playgroundRunDataset{DatasetEntityGuid: "g", DatasetEntityVersion: "v", Rows: []string{"-1"}}
+		}, "is not a row position"},
+		"dataset repeated row": {func(in *playgroundRunInput) {
+			in.Inputs = nil
+			in.Dataset = &playgroundRunDataset{DatasetEntityGuid: "g", DatasetEntityVersion: "v", Rows: []string{"1", "1"}}
+		}, "repeats row 1"},
+		"inputs and a dataset together": {func(in *playgroundRunInput) {
+			in.Dataset = &playgroundRunDataset{DatasetEntityGuid: "g", DatasetEntityVersion: "v", Rows: []string{"0"}}
+		}, "both inputs and a dataset"},
 		"placeholders without inputs": {func(in *playgroundRunInput) { in.Inputs = nil }, "placeholders"},
 	}
 
@@ -117,10 +143,23 @@ func TestValidatePlaygroundRunInput(t *testing.T) {
 		})
 	}
 
+	t.Run("a message counts in UTF-16 units, as the service does", func(t *testing.T) {
+		in := validRunInput()
+		in.Variations[0].Messages[1].Content = strings.Repeat("a", playgroundMaxBlockChars)
+		in.Inputs = []playgroundRunInputRow{{InputID: "i1", Values: []playgroundRunVariable{{Name: "name", Value: "x"}}}}
+		assert.NoError(t, validatePlaygroundRunInput(in), "exactly 40,000 characters is allowed")
+
+		in.Variations[0].Messages[1].Content = strings.Repeat("😀", playgroundMaxBlockChars/2) // 20,000 emoji = 40,000 units
+		assert.NoError(t, validatePlaygroundRunInput(in), "20,000 emoji are exactly 40,000 UTF-16 units")
+
+		in.Variations[0].Messages[1].Content = strings.Repeat("😀", playgroundMaxBlockChars/2+1)
+		assert.ErrorContains(t, validatePlaygroundRunInput(in), "40000", "one more emoji is over the service's limit, though it is fewer than 40,000 characters")
+	})
+
 	t.Run("placeholders with a dataset are fine", func(t *testing.T) {
 		in := validRunInput()
 		in.Inputs = nil
-		in.Dataset = &playgroundRunDataset{DatasetEntityGuid: "g", Rows: []string{"r1"}}
+		in.Dataset = &playgroundRunDataset{DatasetEntityGuid: "g", DatasetEntityVersion: "v", Rows: []string{"1"}}
 		assert.NoError(t, validatePlaygroundRunInput(in))
 	})
 }

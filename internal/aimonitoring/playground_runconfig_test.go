@@ -197,11 +197,21 @@ func TestRunConfigWithADatasetFile(t *testing.T) {
 func TestRunConfigWithAnInlineDataset(t *testing.T) {
 	cfg := goodConfig(t)
 	cfg.Inputs = nil
-	cfg.Dataset = &playgroundDatasetExample{DatasetEntityGuid: "DS-1", Rows: []string{"0"}}
+	cfg.Dataset = &playgroundDatasetExample{DatasetEntityGuid: "DS-1", DatasetEntityVersion: "V-1", Rows: []string{"0"}}
 
 	in, err := buildPlaygroundRunInput(cfg, "run.json", cfgProviders, cfgEvaluators)
 	require.NoError(t, err)
 	assert.Equal(t, "DS-1", in.Dataset.DatasetEntityGuid)
+}
+
+func TestRunConfigWithInputsAndADatasetIsRefused(t *testing.T) {
+	cfg := goodConfig(t) // has inputs
+	cfg.Dataset = &playgroundDatasetExample{DatasetEntityGuid: "DS-1", DatasetEntityVersion: "V-1", Rows: []string{"0"}}
+
+	_, err := buildPlaygroundRunInput(cfg, "run.json", cfgProviders, cfgEvaluators)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "inputs: the config has both inputs and a dataset")
+	assert.Contains(t, err.Error(), "ignore the dataset's rows")
 }
 
 func TestRunConfigDatasetProblemsAreListedWithTheRestAndTheFileName(t *testing.T) {

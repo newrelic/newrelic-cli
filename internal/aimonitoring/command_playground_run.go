@@ -212,6 +212,10 @@ func runPlaygroundRun(ctx context.Context, path string, wait bool, timeout strin
 		return nil, "", err
 	}
 
+	if in.Dataset != nil && len(promptVariableSet(in.Variations)) == 0 {
+		fmt.Fprintln(os.Stderr, "warning: no prompt uses a {{variable}}, so the dataset rows will not change what is sent; every row runs the same prompt")
+	}
+
 	if dryRun {
 		return in, "", nil
 	}

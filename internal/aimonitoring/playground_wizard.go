@@ -100,7 +100,7 @@ func validatePlaygroundVariantName(name string, used []string) error {
 	switch {
 	case name == "":
 		return errors.New("variant name is required")
-	case utf8.RuneCountInString(name) > playgroundMaxVariantLabelChars:
+	case utf16Len(name) > playgroundMaxVariantLabelChars:
 		return fmt.Errorf("maximum of %d characters", playgroundMaxVariantLabelChars)
 	case playgroundVariantNameInvalid.MatchString(name):
 		return errors.New(`avoid special characters such as @, #, $, %, /, \, ?, comma or quotes`)
@@ -183,7 +183,7 @@ func (w *playgroundWizard) run(ctx context.Context) (playgroundRunInput, error) 
 		}
 	}
 
-	in.Dataset, err = w.askDataset()
+	in.Dataset, err = w.askDataset(in.Variations)
 	if err != nil {
 		return in, err
 	}
@@ -484,7 +484,7 @@ func (w *playgroundWizard) askPrompt(message, what, previous string, required bo
 			continue
 		}
 
-		if utf8.RuneCountInString(text) > playgroundMaxBlockChars {
+		if utf16Len(text) > playgroundMaxBlockChars {
 			w.say("The %s is longer than %d characters.", what, playgroundMaxBlockChars)
 
 			continue
@@ -514,7 +514,7 @@ func playgroundDatasetExampleJSON() []byte {
 
 	_ = enc.Encode(playgroundDatasetExample{
 		DatasetEntityGuid:    "<the dataset's entity id>",
-		DatasetEntityVersion: "<the version of the dataset, or remove this line>",
+		DatasetEntityVersion: "<the id of the dataset's version>",
 		Rows:                 []string{"<position of a row, 0 is the first>"},
 	})
 
@@ -538,8 +538,12 @@ func checkPlaygroundDataset(ex playgroundDatasetExample) (*playgroundRunDataset,
 	}
 
 	version := strings.TrimSpace(ex.DatasetEntityVersion)
-	if isPlaygroundPlaceholder(version) {
-		problems = append(problems, "datasetEntityVersion still has the example text: use the dataset's version, or remove the line")
+
+	switch {
+	case version == "":
+		problems = append(problems, "datasetEntityVersion is required: use the id of the dataset's version (find it with: newrelic aimonitoring dataset-version list)")
+	case isPlaygroundPlaceholder(version):
+		problems = append(problems, "datasetEntityVersion still has the example text: use the id of the dataset's version (find it with: newrelic aimonitoring dataset-version list)")
 	}
 
 	rows := []string{}
@@ -547,6 +551,10 @@ func checkPlaygroundDataset(ex playgroundDatasetExample) (*playgroundRunDataset,
 
 	if len(ex.Rows) == 0 {
 		problems = append(problems, "rows needs at least one row position")
+	}
+
+	if len(ex.Rows) > playgroundMaxDatasetRows {
+		problems = append(problems, fmt.Sprintf("a run can use at most %d rows, the dataset lists %d", playgroundMaxDatasetRows, len(ex.Rows)))
 	}
 
 	for i, r := range ex.Rows {
