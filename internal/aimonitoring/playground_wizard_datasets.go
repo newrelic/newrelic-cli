@@ -167,8 +167,11 @@ func versionLabel(v datasetVersion, latestID string) string {
 	return label
 }
 
-func recordLabel(r playgroundDatasetRecord) string {
-	label := fmt.Sprintf("#%d  %s", r.ID, shorten(r.Input, 60))
+// recordLabel shows a record with its row position in the version. The run takes the position
+// (0 is the first row), exactly as the playground UI's dataset picker numbers rows, and not the
+// record's own id; the results name each row by the same number (inputId).
+func recordLabel(position int, r playgroundDatasetRecord) string {
+	label := fmt.Sprintf("#%d  %s", position, shorten(r.Input, 60))
 	if strings.TrimSpace(r.Expected) != "" {
 		label += "  →  expected: " + shorten(r.Expected, 40)
 	}
@@ -267,7 +270,7 @@ func (w *playgroundWizard) askDataset() (*playgroundRunDataset, error) {
 
 	rlabels := make([]string, len(records))
 	for i, r := range records {
-		rlabels[i] = recordLabel(r)
+		rlabels[i] = recordLabel(i, r)
 	}
 
 	for {
@@ -286,7 +289,8 @@ func (w *playgroundWizard) askDataset() (*playgroundRunDataset, error) {
 
 		rows := make([]string, len(picked))
 		for i, p := range picked {
-			rows[i] = strconv.Itoa(records[p].ID)
+			// The service takes the 0-based position of the row in the version, not the record id.
+			rows[i] = strconv.Itoa(p)
 		}
 
 		return &playgroundRunDataset{DatasetEntityGuid: chosen.ID, DatasetEntityVersion: version.ID, Rows: rows}, nil

@@ -182,7 +182,7 @@ func writeFile(t *testing.T, name, content string) string {
 }
 
 func TestRunConfigWithADatasetFile(t *testing.T) {
-	ds := writeFile(t, "ds.json", `{"datasetEntityGuid":"DS-1","datasetEntityVersion":"2","rows":["r1","r2"]}`)
+	ds := writeFile(t, "ds.json", `{"datasetEntityGuid":"DS-1","datasetEntityVersion":"2","rows":["0","1"]}`)
 
 	cfg := goodConfig(t)
 	cfg.Inputs = nil
@@ -190,14 +190,14 @@ func TestRunConfigWithADatasetFile(t *testing.T) {
 
 	in, err := buildPlaygroundRunInput(cfg, "run.json", cfgProviders, cfgEvaluators)
 	require.NoError(t, err, "the placeholders get their values from the dataset, so no inputs are needed")
-	assert.Equal(t, &playgroundRunDataset{DatasetEntityGuid: "DS-1", DatasetEntityVersion: "2", Rows: []string{"r1", "r2"}}, in.Dataset)
+	assert.Equal(t, &playgroundRunDataset{DatasetEntityGuid: "DS-1", DatasetEntityVersion: "2", Rows: []string{"0", "1"}}, in.Dataset)
 	assert.NoError(t, validatePlaygroundRunInput(normalizePlaygroundRunInput(in)))
 }
 
 func TestRunConfigWithAnInlineDataset(t *testing.T) {
 	cfg := goodConfig(t)
 	cfg.Inputs = nil
-	cfg.Dataset = &playgroundDatasetExample{DatasetEntityGuid: "DS-1", Rows: []string{"r1"}}
+	cfg.Dataset = &playgroundDatasetExample{DatasetEntityGuid: "DS-1", Rows: []string{"0"}}
 
 	in, err := buildPlaygroundRunInput(cfg, "run.json", cfgProviders, cfgEvaluators)
 	require.NoError(t, err)

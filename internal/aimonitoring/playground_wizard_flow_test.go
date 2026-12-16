@@ -559,10 +559,11 @@ func TestDatasetPickedFromTheAccount(t *testing.T) {
 	require.Len(t, versions, 2)
 	assert.Equal(t, "v2 · 7 records · Latest · updated Dec 11, 2026 · added edge cases", versions[0], "newest first, the latest marked")
 	assert.Equal(t, "v1 · 5 records · updated Dec 11, 2026", versions[1])
-	assert.Equal(t, "#1  How much is refundable?  →  expected: Full refund", rows[0])
-	assert.Equal(t, "#2  Cancel my order", rows[1], "no expected text, none shown")
+	assert.Equal(t, "#0  How much is refundable?  →  expected: Full refund", rows[0], "rows are numbered by position, from 0")
+	assert.Equal(t, "#1  Cancel my order", rows[1], "no expected text, none shown")
 
-	assert.Equal(t, &playgroundRunDataset{DatasetEntityGuid: "D-REFUND", DatasetEntityVersion: "V-REFUND-2", Rows: []string{"1", "3"}}, ds)
+	assert.Equal(t, &playgroundRunDataset{DatasetEntityGuid: "D-REFUND", DatasetEntityVersion: "V-REFUND-2", Rows: []string{"0", "2"}}, ds,
+		"the positions 0 and 2 are sent, not the record ids 1 and 3: the service reads rows as 0-based positions in the version")
 	assert.Equal(t, []int{playgroundDatasetRecordsShown}, fake.limits)
 	assert.Contains(t, out.String(), "Showing the first 6 of 7 records", "the list is shorter than the version's record count")
 }
@@ -578,7 +579,7 @@ func TestDatasetAnOlderVersionCanBePinned(t *testing.T) {
 	ds, err := w.askDataset()
 	require.NoError(t, err)
 	assert.Equal(t, "V-REFUND-1", ds.DatasetEntityVersion)
-	assert.Equal(t, []string{"1"}, ds.Rows)
+	assert.Equal(t, []string{"0"}, ds.Rows)
 }
 
 func TestDatasetAtMostFiveRecordsAreTaken(t *testing.T) {
@@ -667,7 +668,7 @@ func TestDatasetRunSkipsTheInputQuestions(t *testing.T) {
 	in, err := w.run(context.Background())
 	require.NoError(t, err)
 	assert.Empty(t, p.steps, "no question for the value of {{input}}: the dataset gives it")
-	assert.Equal(t, []string{"1", "2"}, in.Dataset.Rows)
+	assert.Equal(t, []string{"0", "1"}, in.Dataset.Rows)
 	assert.Empty(t, in.Inputs)
 	assert.NoError(t, validatePlaygroundRunInput(normalizePlaygroundRunInput(in)))
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -514,7 +515,7 @@ func playgroundDatasetExampleJSON() []byte {
 	_ = enc.Encode(playgroundDatasetExample{
 		DatasetEntityGuid:    "<the dataset's entity id>",
 		DatasetEntityVersion: "<the version of the dataset, or remove this line>",
-		Rows:                 []string{"<id of a row to use>"},
+		Rows:                 []string{"<position of a row, 0 is the first>"},
 	})
 
 	return buf.Bytes()
@@ -542,19 +543,28 @@ func checkPlaygroundDataset(ex playgroundDatasetExample) (*playgroundRunDataset,
 	}
 
 	rows := []string{}
+	seen := map[int]bool{}
 
 	if len(ex.Rows) == 0 {
-		problems = append(problems, "rows needs at least one row id")
+		problems = append(problems, "rows needs at least one row position")
 	}
 
 	for i, r := range ex.Rows {
-		switch row := strings.TrimSpace(r); {
+		row := strings.TrimSpace(r)
+
+		switch n, err := strconv.Atoi(row); {
 		case row == "":
 			problems = append(problems, fmt.Sprintf("rows[%d] is empty", i))
 		case isPlaygroundPlaceholder(row):
-			problems = append(problems, fmt.Sprintf("rows[%d] still has the example text: use the id of a row", i))
+			problems = append(problems, fmt.Sprintf("rows[%d] still has the example text: use the position of a row (0 is the first)", i))
+		case err != nil || n < 0:
+			problems = append(problems, fmt.Sprintf("rows[%d] %q is not a row position: use a whole number from 0 (0 is the first row of the version)", i, row))
+		case seen[n]:
+			problems = append(problems, fmt.Sprintf("rows[%d] repeats row %d", i, n))
 		default:
-			rows = append(rows, row)
+			seen[n] = true
+
+			rows = append(rows, strconv.Itoa(n))
 		}
 	}
 

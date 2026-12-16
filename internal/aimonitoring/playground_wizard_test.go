@@ -268,7 +268,7 @@ func TestReadPlaygroundDatasetFile(t *testing.T) {
 	assert.Equal(t, []string{"datasetEntityGuid is required"}, problems)
 
 	_, problems = readPlaygroundDatasetFile(write(`{"datasetEntityGuid":"x","rows":[]}`))
-	assert.Equal(t, []string{"rows needs at least one row id"}, problems)
+	assert.Equal(t, []string{"rows needs at least one row position"}, problems)
 
 	ds, problems := readPlaygroundDatasetFile(write(`{"datasetEntityGuid":"x","datasetEntityVersion":"3","rows":[" 1 ","2"]}`))
 	assert.Empty(t, problems)
@@ -293,7 +293,20 @@ func TestTheDatasetExampleListsEveryProblemAtOnce(t *testing.T) {
 
 func TestCheckPlaygroundDatasetFlagsEmptyAndExampleRows(t *testing.T) {
 	_, problems := checkPlaygroundDataset(playgroundDatasetExample{DatasetEntityGuid: "x", Rows: []string{"1", " ", "<a row>", "2"}})
-	assert.Equal(t, []string{"rows[1] is empty", "rows[2] still has the example text: use the id of a row"}, problems)
+	assert.Equal(t, []string{"rows[1] is empty", "rows[2] still has the example text: use the position of a row (0 is the first)"}, problems)
+}
+
+func TestCheckPlaygroundDatasetRowsAreWholeNumbersFromZero(t *testing.T) {
+	_, problems := checkPlaygroundDataset(playgroundDatasetExample{DatasetEntityGuid: "x", Rows: []string{"0", "r1", "-1", "2.5", "2", "2"}})
+	require.Len(t, problems, 4)
+	assert.Contains(t, problems[0], `rows[1] "r1" is not a row position`)
+	assert.Contains(t, problems[1], `rows[2] "-1" is not a row position`)
+	assert.Contains(t, problems[2], `rows[3] "2.5" is not a row position`)
+	assert.Equal(t, "rows[5] repeats row 2", problems[3])
+
+	ds, problems := checkPlaygroundDataset(playgroundDatasetExample{DatasetEntityGuid: "x", Rows: []string{" 0 ", "007", "3"}})
+	assert.Empty(t, problems)
+	assert.Equal(t, []string{"0", "7", "3"}, ds.Rows, "rows are kept as clean numbers")
 }
 
 func TestWizardCancel(t *testing.T) {
