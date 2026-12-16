@@ -264,7 +264,7 @@ func TestWizardStopsAskingAtFiveVariants(t *testing.T) {
 // When the model list or the settings cannot be read
 // ---------------------------------------------------------------------------
 
-func TestWizardWithoutTheModelListAsksForTheModelAndShowsTheKnownSettings(t *testing.T) {
+func TestWizardWithoutTheModelListAsksForTheModelAndSendsNoInventedSettings(t *testing.T) {
 	for name, g := range map[string]*wizardGraph{
 		"provider type unreadable": {typesBlocked: true},
 		"model list unreadable":    {modelsBlocked: true},
@@ -274,7 +274,7 @@ func TestWizardWithoutTheModelListAsksForTheModelAndShowsTheKnownSettings(t *tes
 				in("Variant name", nil),
 				sel("Model provider", 0),
 				in("Model id", "gpt-4o"),
-				sel("Model settings", 0), // use these values
+				sel("Model settings", 0), // the provider's defaults: send no settings
 				in("System prompt", ""),
 				in("User prompt", "hi"),
 				conf("another variant", false), conf("dataset", false), conf("evaluators", false),
@@ -287,21 +287,21 @@ func TestWizardWithoutTheModelListAsksForTheModelAndShowsTheKnownSettings(t *tes
 			v := in.Variations[0]
 			assert.Equal(t, "gpt-4o", v.ModelID)
 			assert.Equal(t, []playgroundRunMessage{{"USER", "hi"}}, v.Messages, "an empty system prompt is left out")
-			assert.Equal(t, []playgroundRunKV{{"maxCompletionTokens", "16384"}, {"temperature", "1.0"}}, v.ModelParams)
-			assert.Contains(t, out.String(), "not available to your API key yet")
-			assert.Contains(t, out.String(), "maxCompletionTokens = 16384, temperature = 1.0")
+			assert.Empty(t, v.ModelParams, "no settings are made up: a guessed limit could be above what the model accepts")
+			assert.Contains(t, out.String(), "the provider's own defaults are used")
 		})
 	}
 }
 
-func TestWizardKnownSettingsCanBeEdited(t *testing.T) {
+func TestWizardSettingsCanBeAddedByName(t *testing.T) {
 	w, p, _ := newWizard(t, &wizardGraph{modelsBlocked: true}, []step{
 		in("Variant name", nil),
 		sel("Model provider", 0),
 		in("Model id", "gpt-4o"),
-		sel("Model settings", 1), // edit them
-		in("maxCompletionTokens (now 16384)", "2048"),
-		in("temperature (now 1.0)", "0.3"),
+		sel("Model settings", 1), // add settings
+		in("Setting name", "temperature"), in("Value of temperature", "0.3"),
+		in("Setting name", " maxCompletionTokens "), in("Value of maxCompletionTokens", " 2048 "),
+		in("Setting name", ""), // finished
 		in("System prompt", ""), in("User prompt", "hi"),
 		conf("another variant", false), conf("dataset", false), conf("evaluators", false),
 	})
@@ -309,7 +309,39 @@ func TestWizardKnownSettingsCanBeEdited(t *testing.T) {
 	in, err := w.run(context.Background())
 	require.NoError(t, err)
 	assert.Empty(t, p.steps)
-	assert.Equal(t, []playgroundRunKV{{"maxCompletionTokens", "2048"}, {"temperature", "0.3"}}, in.Variations[0].ModelParams)
+	assert.Equal(t, []playgroundRunKV{{"temperature", "0.3"}, {"maxCompletionTokens", "2048"}}, in.Variations[0].ModelParams)
+}
+
+func TestWizardKnownSettingsOfAnEarlierRunCanBeEdited(t *testing.T) {
+	nrql := pastRunsFake(t, map[string]string{
+		"run-3": `{"variations":[{"providerId":"P2","modelId":"claude-3","modelParams":[{"key":"temperature","value":"0.5"},{"key":"topP","value":"0.9"}]}]}`,
+	})
+
+	w, p, _ := newWizard(t, &wizardGraph{typesBlocked: true}, []step{
+		in("Variant name", nil),
+		sel("Model provider", 0),
+		sel("used with claude-prod before", 0),
+		sel("Model settings", 1), // edit them
+		in("temperature (now 0.5)", "0.7"),
+		in("topP (now 0.9)", "1"),
+		in("System prompt", ""), in("User prompt", "hi"),
+		conf("another variant", false), conf("dataset", false), conf("evaluators", false),
+	})
+	w.nrql, w.userID = nrql, 7
+
+	in, err := w.run(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	assert.Equal(t, []playgroundRunKV{{"temperature", "0.7"}, {"topP", "1"}}, in.Variations[0].ModelParams)
+}
+
+func TestWizardNoSettingsStaysEmptyWhenTheUserAddsNone(t *testing.T) {
+	w, _, _ := newWizard(t, &wizardGraph{modelsBlocked: true}, nil)
+	w.prompt = &scriptedPrompter{t: t, steps: []step{sel("Model settings", 1), in("Setting name", "")}}
+
+	v := &playgroundWizardVariant{modelID: "m"}
+	require.NoError(t, w.askParameters(v))
+	assert.Empty(t, v.modelParams)
 }
 
 func TestWizardOffersPastModelsAndTheirSettings(t *testing.T) {

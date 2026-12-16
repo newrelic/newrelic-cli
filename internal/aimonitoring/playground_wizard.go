@@ -24,11 +24,6 @@ const (
 
 	playgroundDatasetExampleFile = "playground-dataset.json"
 	playgroundRunSaveFile        = "playground-run.json"
-
-	// Used when the model list cannot be read, so the model is typed in by hand. These are
-	// the values the playground UI starts a new variant with.
-	playgroundDefaultTemperature         = "1.0"
-	playgroundDefaultMaxCompletionTokens = "16384"
 )
 
 // playgroundVariantNameInvalid is VARIANT_LABEL_INVALID_CHARACTERS of the playground UI.

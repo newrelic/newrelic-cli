@@ -249,11 +249,10 @@ func (w *playgroundWizard) editParameter(p playgroundModelParameter, def string)
 
 // askKnownParameters is the step when the model's parameter definitions are not available.
 func (w *playgroundWizard) askKnownParameters(v *playgroundWizardVariant) error {
+	// Nothing is known about the model's settings. Like the playground UI, which only sends settings from the
+	// model's own definition, none are made up: a guessed limit could be above what the model accepts.
 	if len(v.modelParams) == 0 {
-		v.modelParams = []playgroundRunKV{
-			{Key: "maxCompletionTokens", Value: playgroundDefaultMaxCompletionTokens},
-			{Key: "temperature", Value: playgroundDefaultTemperature},
-		}
+		return w.askNewParameters(v)
 	}
 
 	w.say("\nNote: the settings of this model and their ranges are not available to your API key yet, so the values below cannot be checked against a range.")
@@ -292,6 +291,48 @@ func (w *playgroundWizard) askKnownParameters(v *playgroundWizardVariant) error 
 	}
 
 	v.modelParams = edited
+
+	return nil
+}
+
+// askNewParameters is the step for a model whose settings are not known: by default none are sent and the
+// provider's own defaults apply, and the user can add settings by name.
+func (w *playgroundWizard) askNewParameters(v *playgroundWizardVariant) error {
+	w.say("\nNote: the settings of this model are not available to your API key yet, and none are known from earlier runs, so the provider's own defaults are used.")
+
+	choice, err := w.prompt.Select("Model settings", []string{"Use the provider's defaults (send no settings)", "Add settings"}, 0)
+	if err != nil || choice == 0 {
+		return err
+	}
+
+	params := []playgroundRunKV{}
+
+	for {
+		key, err := w.prompt.Input("Setting name (leave empty to finish)", "", nil)
+		if err != nil {
+			return err
+		}
+
+		key = strings.TrimSpace(key)
+		if key == "" {
+			break
+		}
+
+		value, err := w.prompt.Input("Value of "+key, "", func(s string) error {
+			if strings.TrimSpace(s) == "" {
+				return errors.New("a value is required")
+			}
+
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+
+		params = append(params, playgroundRunKV{Key: key, Value: strings.TrimSpace(value)})
+	}
+
+	v.modelParams = params
 
 	return nil
 }
