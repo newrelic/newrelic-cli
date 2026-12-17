@@ -349,12 +349,74 @@ func (p *playgroundDatasetPick) columns() []string {
 // the dataset lacks (the dataset reference is then not sent, as the playground page does: the rows carry the values),
 // and the variations, whose prompts may have had a name replaced.
 func (w *playgroundWizard) askDataset(variations []playgroundRunVariation) (*playgroundRunDataset, []playgroundRunInputRow, []playgroundRunVariation, error) {
-	pick, err := w.pickDataset()
-	if err != nil || pick == nil {
-		return nil, nil, variations, err
+	var pick *playgroundDatasetPick
+
+	for {
+		if pick == nil {
+			var err error
+
+			if pick, err = w.pickDataset(); err != nil || pick == nil {
+				return nil, nil, variations, err
+			}
+		}
+
+		ds, inputs, vars, err := w.reconcileDataset(pick, variations)
+
+		switch {
+		case errors.Is(err, errDatasetEditPrompts):
+			if variations, err = w.editPrompts(variations); err != nil {
+				return nil, nil, variations, err
+			}
+		case errors.Is(err, errDatasetPickAnother):
+			pick = nil
+		case errors.Is(err, errDatasetDrop):
+			w.say("Continuing without the dataset, as the playground does.")
+
+			return nil, nil, variations, nil
+		default:
+			return ds, inputs, vars, err
+		}
+	}
+}
+
+// What the user chose when the prompts and the dataset do not fit: askDataset acts on these.
+var (
+	errDatasetEditPrompts = errors.New("edit the prompts")
+	errDatasetPickAnother = errors.New("pick another dataset")
+	errDatasetDrop        = errors.New("continue without the dataset")
+)
+
+// editPrompts asks for each prompt of each variant again, offering to keep the one it has.
+func (w *playgroundWizard) editPrompts(variations []playgroundRunVariation) ([]playgroundRunVariation, error) {
+	out := make([]playgroundRunVariation, len(variations))
+
+	for i, v := range variations {
+		msgs := []playgroundRunMessage{}
+
+		for _, m := range v.Messages {
+			what := strings.ToLower(m.Role) + " prompt"
+			label := strings.ToUpper(what[:1]) + what[1:]
+
+			if len(variations) > 1 {
+				label += " of " + v.LabelName
+			}
+
+			text, err := w.askPrompt(label, what, m.Content, strings.EqualFold(m.Role, "USER"))
+			if err != nil {
+				return variations, err
+			}
+
+			if strings.TrimSpace(text) != "" {
+				m.Content = text
+				msgs = append(msgs, m)
+			}
+		}
+
+		v.Messages = msgs
+		out[i] = v
 	}
 
-	return w.reconcileDataset(pick, variations)
+	return out, nil
 }
 
 // pickDataset asks for a dataset, a version and the rows. It returns nil when the user does not want a dataset.
@@ -527,8 +589,13 @@ func (w *playgroundWizard) reconcileDataset(pick *playgroundDatasetPick, variati
 			actions = append(actions, "column")
 		}
 
-		options = append(options, fmt.Sprintf("Type a value for {{%s}} (the same value for every row)", name), fmt.Sprintf("Leave {{%s}} as it is (it is sent as plain text)", name))
-		actions = append(actions, "value", "leave")
+		options = append(options,
+			fmt.Sprintf("Type a value for {{%s}} (the same value for every row)", name),
+			fmt.Sprintf("Leave {{%s}} as it is (it is sent as plain text)", name),
+			"Edit the prompt",
+			"Choose another dataset",
+			"Continue without a dataset")
+		actions = append(actions, "value", "leave", "edit", "another", "drop")
 
 		choice, err := w.prompt.Select(fmt.Sprintf("What should {{%s}} be?", name), options, 0)
 		if err != nil {
@@ -556,6 +623,12 @@ func (w *playgroundWizard) reconcileDataset(pick *playgroundDatasetPick, variati
 			}
 
 			typed[name] = val
+		case "edit":
+			return nil, nil, variations, errDatasetEditPrompts
+		case "another":
+			return nil, nil, variations, errDatasetPickAnother
+		case "drop":
+			return nil, nil, variations, errDatasetDrop
 		}
 	}
 
@@ -585,18 +658,26 @@ func (w *playgroundWizard) keepUselessDataset(pick *playgroundDatasetPick, varia
 		w.say("The dataset has: %s. Put one of them in a prompt, for example {{%s}}.", strings.Join(cols, ", "), cols[0])
 	}
 
-	keep, err := w.prompt.Confirm("Use the dataset anyway?", false)
+	choice, err := w.prompt.Select("What do you want to do?", []string{
+		"Edit the prompt (to use a column of the dataset)",
+		"Choose another dataset",
+		"Use the dataset anyway",
+		"Continue without the dataset",
+	}, 0)
 	if err != nil {
 		return nil, nil, variations, err
 	}
 
-	if !keep {
-		w.say("Continuing without the dataset, as the playground does.")
-
-		return nil, nil, variations, nil
+	switch choice {
+	case 0:
+		return nil, nil, variations, errDatasetEditPrompts
+	case 1:
+		return nil, nil, variations, errDatasetPickAnother
+	case 2:
+		return pick.Dataset, nil, variations, nil
 	}
 
-	return pick.Dataset, nil, variations, nil
+	return nil, nil, variations, errDatasetDrop
 }
 
 // renameVariables writes {{old}} as {{new}} in every message of the variations. The input is not modified.

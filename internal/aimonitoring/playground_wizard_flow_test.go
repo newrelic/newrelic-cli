@@ -710,8 +710,8 @@ func promptOf(text string) []playgroundRunVariation {
 }
 
 func TestDatasetWithNoPlaceholderAtAllAsksWhetherToKeepIt(t *testing.T) {
-	t.Run("declined: continues without the dataset, as the playground does", func(t *testing.T) {
-		w, p, out := promptWizard(t, append(pickSteps(), conf("Use the dataset anyway", false)))
+	t.Run("continue without the dataset, as the playground does", func(t *testing.T) {
+		w, p, out := promptWizard(t, append(pickSteps(), sel("What do you want to do", 3)))
 
 		ds, inputs, _, err := w.askDataset(promptOf("say hello"))
 		require.NoError(t, err)
@@ -725,7 +725,7 @@ func TestDatasetWithNoPlaceholderAtAllAsksWhetherToKeepIt(t *testing.T) {
 	})
 
 	t.Run("kept anyway", func(t *testing.T) {
-		w, _, _ := promptWizard(t, append(pickSteps(), conf("Use the dataset anyway", true)))
+		w, _, _ := promptWizard(t, append(pickSteps(), sel("What do you want to do", 2)))
 
 		ds, _, _, err := w.askDataset(promptOf("say hello"))
 		require.NoError(t, err)
@@ -827,7 +827,7 @@ func TestDatasetEveryUnmatchedNameIsAskedInOrder(t *testing.T) {
 }
 
 func TestDatasetWhenNothingFromTheDatasetIsLeftItAsksAgain(t *testing.T) {
-	w, p, _ := promptWizard(t, append(pickSteps(), sel("What should {{note}} be?", 2), conf("Use the dataset anyway", false)))
+	w, p, _ := promptWizard(t, append(pickSteps(), sel("What should {{note}} be?", 2), sel("What do you want to do", 3)))
 
 	ds, inputs, _, err := w.askDataset(promptOf("only {{note}}"))
 	require.NoError(t, err)
@@ -1120,4 +1120,41 @@ func TestAskInputsStopsAtTheMaximum(t *testing.T) {
 	assert.Empty(t, p.steps)
 	assert.Len(t, rows, playgroundMaxInputs)
 	assert.Contains(t, out.String(), "That is the most a run can have")
+}
+
+func TestDatasetThePromptCanBeEditedToUseAColumn(t *testing.T) {
+	w, p, _ := promptWizard(t, append(pickSteps(),
+		sel("What should {{me}} be?", 3), // edit the prompt
+		sel("User prompt", 1),            // type a new one
+		in("User prompt", "Answer {{input}}"),
+	))
+
+	ds, inputs, vars, err := w.askDataset(promptOf("Hello {{me}}"))
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	require.NotNil(t, ds, "the dataset is used: the new prompt matches a column")
+	assert.Empty(t, inputs)
+	assert.Equal(t, "Answer {{input}}", vars[0].Messages[0].Content)
+}
+
+func TestDatasetAnotherDatasetCanBeChosenWhenNothingMatches(t *testing.T) {
+	w, p, _ := promptWizard(t, append(append(pickSteps(),
+		sel("What do you want to do", 1)), // choose another dataset
+		append(pickSteps(), sel("What do you want to do", 3))...))
+
+	ds, _, _, err := w.askDataset(promptOf("no placeholder"))
+	require.NoError(t, err)
+	assert.Empty(t, p.steps, "the dataset is asked for again from the start")
+	assert.Nil(t, ds, "and the second one has no match either, so it asks again and the user continues without it")
+}
+
+func TestDatasetAnUnmatchedNameCanDropTheDataset(t *testing.T) {
+	w, p, out := promptWizard(t, append(pickSteps(), sel("What should {{me}} be?", 5)))
+
+	ds, inputs, _, err := w.askDataset(promptOf("Hello {{me}}"))
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	assert.Nil(t, ds)
+	assert.Empty(t, inputs)
+	assert.Contains(t, out.String(), "without the dataset")
 }
