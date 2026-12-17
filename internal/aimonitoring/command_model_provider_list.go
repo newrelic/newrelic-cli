@@ -14,26 +14,7 @@ import (
 	"github.com/newrelic/newrelic-client-go/v2/pkg/aimonitoring"
 )
 
-const modelProviderSearchQuery = `query(
-	$cursor: String,
-) { actor { entityManagement { entitySearch(
-	cursor: $cursor,
-	query: "type = 'AI_PROVIDER_CONFIG'",
-) {
-	nextCursor
-	entities {
-		... on EntityManagementAiProviderConfigEntity {
-			id
-			name
-			description
-			enabled
-			scope {
-				id
-				type
-			}
-		}
-	}
-} } } }`
+const modelProviderSearchQuery = "type = 'AI_PROVIDER_CONFIG'"
 
 var cmdModelProvider = &cobra.Command{
 	Use:     "model-provider",
@@ -69,52 +50,24 @@ type modelProvider struct {
 	Enabled     bool   `json:"enabled"`
 }
 
-type modelProviderSearchResponse struct {
-	Actor struct {
-		EntityManagement struct {
-			EntitySearch struct {
-				NextCursor string `json:"nextCursor"`
-				Entities   []struct {
-					ID          string                                       `json:"id"`
-					Name        string                                       `json:"name"`
-					Description string                                       `json:"description"`
-					Enabled     *bool                                        `json:"enabled"`
-					Scope       aimonitoring.EntityManagementScopedReference `json:"scope"`
-				} `json:"entities"`
-			} `json:"entitySearch"`
-		} `json:"entityManagement"`
-	} `json:"actor"`
-}
-
 func listModelProviders(accountID int) ([]modelProvider, error) {
+	allProviders, err := fetchAllEntities[*aimonitoring.EntityManagementAiProviderConfigEntity](modelProviderSearchQuery)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list model providers: %w", err)
+	}
+
 	account := strconv.Itoa(accountID)
 	providers := []modelProvider{}
-
-	var cursor *string
-	for range maxEntitySearchPages {
-		var resp modelProviderSearchResponse
-		vars := map[string]interface{}{"cursor": cursor}
-		if err := client.NRClient.NerdGraph.QueryWithResponseAndContext(utils.SignalCtx, modelProviderSearchQuery, vars, &resp); err != nil {
-			return nil, fmt.Errorf("failed to list model providers: %w", err)
+	for _, p := range allProviders {
+		if p.Scope.Type != aimonitoring.EntityManagementEntityScopeTypes.ACCOUNT || p.Scope.ID != account {
+			continue
 		}
-
-		search := resp.Actor.EntityManagement.EntitySearch
-		for _, e := range search.Entities {
-			if e.Scope.Type != aimonitoring.EntityManagementEntityScopeTypes.ACCOUNT || e.Scope.ID != account {
-				continue
-			}
-			providers = append(providers, modelProvider{
-				ID:          e.ID,
-				Name:        e.Name,
-				Description: e.Description,
-				Enabled:     e.Enabled == nil || *e.Enabled,
-			})
-		}
-
-		if search.NextCursor == "" {
-			break
-		}
-		cursor = &search.NextCursor
+		providers = append(providers, modelProvider{
+			ID:          p.ID,
+			Name:        p.Name,
+			Description: p.Description,
+			Enabled:     p.Enabled == nil || *p.Enabled,
+		})
 	}
 
 	if len(providers) == 0 {
