@@ -108,3 +108,12 @@ func TestCreateDatasetFromCSV_APIErrorPropagates(t *testing.T) {
 	assert.Error(t, err)
 	assert.Nil(t, got)
 }
+
+func TestCreateDatasetFromCSV_NotEnabledExplainsPreview(t *testing.T) {
+	stubNerdGraph(t, http.StatusOK, graphQLErrorBody(`Cannot query field "aimDatasetCreateFromCsv" on type "RootMutationType".`))
+
+	_, err := createDatasetFromCSV(123, "n", writeCSVFile(t, "q\nx\n"), "", textMapping("q"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not enabled for account")
+	assert.NotContains(t, err.Error(), "Cannot query field")
+}

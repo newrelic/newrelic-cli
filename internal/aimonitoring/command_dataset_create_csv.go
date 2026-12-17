@@ -103,7 +103,7 @@ func createDatasetFromCSV(accountID int, name, file, description string, mapping
 
 	result, err := client.NRClient.AIMonitoring.AimDatasetCreateFromCsvWithContext(utils.SignalCtx, input)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create dataset: %w", err)
+		return nil, apiError("failed to create dataset", err)
 	}
 
 	return result, nil

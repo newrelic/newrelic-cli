@@ -76,17 +76,17 @@ func TestSplitFilterValues(t *testing.T) {
 
 func TestPlaygroundEvaluatorLabel(t *testing.T) {
 	cases := map[string]string{
-		"ANSWER_RELEVANCY":             "Answer relevancy",
-		"TOXICITY":                     "Toxicity",
-		"JAILBREAK":                    "Jailbreak",
-		"PII_LEAKAGE":                  "PII leakage",
-		"PROMPT_INJECTION":             "Prompt injection",
-		"BIAS":                         "Bias",
-		"MICROSOFT FOUNDARY EVALUATOR": "MICROSOFT FOUNDARY EVALUATOR", // has spaces: a custom name
-		"BEDROCK MANTLE TEST":          "BEDROCK MANTLE TEST",
-		"my_custom":                    "my_custom",
-		"Mixed Case":                   "Mixed Case",
-		"":                             "",
+		"ANSWER_RELEVANCY":            "Answer relevancy",
+		"TOXICITY":                    "Toxicity",
+		"JAILBREAK":                   "Jailbreak",
+		"PII_LEAKAGE":                 "PII leakage",
+		"PROMPT_INJECTION":            "Prompt injection",
+		"BIAS":                        "Bias",
+		"MICROSOFT FOUNDRY EVALUATOR": "MICROSOFT FOUNDRY EVALUATOR", // has spaces: a custom name
+		"BEDROCK MANTLE TEST":         "BEDROCK MANTLE TEST",
+		"my_custom":                   "my_custom",
+		"Mixed Case":                  "Mixed Case",
+		"":                            "",
 	}
 	for in, want := range cases {
 		assert.Equal(t, want, playgroundEvaluatorLabel(in), in)
@@ -224,91 +224,104 @@ func (f *histFake) run(_ context.Context, q string) ([]nrdb.NRDBResult, error) {
 
 	switch {
 	case strings.Contains(q, "WHERE triggered_by"):
-		f.calls["runs"]++
-		if f.failRuns != nil && f.failRuns(f.calls["runs"]) {
-			return nil, errors.New("nrql unavailable")
-		}
-
-		runs := append([]histRun(nil), f.runs...)
-		if m := reAtMost.FindStringSubmatch(q); m != nil {
-			bound, _ := strconv.ParseFloat(m[1], 64)
-			kept := runs[:0]
-			for _, r := range runs {
-				if r.startedAt <= bound {
-					kept = append(kept, r)
-				}
-			}
-			runs = kept
-		}
-		ts := func(r histRun) float64 {
-			if r.timestamp != 0 {
-				return r.timestamp
-			}
-
-			return r.startedAt + 3
-		}
-		// like NRDB: newest event first, then cut to the LIMIT
-		sort.Slice(runs, func(i, j int) bool { return ts(runs[i]) > ts(runs[j]) })
-		if len(runs) > 100 {
-			runs = runs[:100]
-		}
-		var rows []nrdb.NRDBResult
-		for _, r := range runs {
-			rows = append(rows, nrdb.NRDBResult{"run_id": r.id, "started_at": r.startedAt, "timestamp": ts(r)})
-		}
-
-		return rows, nil
-
+		return f.runsRows(q)
 	case strings.Contains(q, "latest(status)"):
-		f.calls["status"]++
-		if f.failStatus {
-			return nil, errors.New("status down")
-		}
-		var rows []nrdb.NRDBResult
-		for _, m := range reQuoted.FindAllStringSubmatch(q, -1) {
-			if r, ok := byID[m[1]]; ok {
-				rows = append(rows, nrdb.NRDBResult{"facet": r.id, "run_id": r.id, "status": r.status})
-			}
-		}
-
-		return rows, nil
-
+		return f.statusRows(q, byID)
 	case strings.Contains(q, "uniques(metric_name"):
-		f.calls["evals"]++
-		if f.failEvals {
-			return nil, errors.New("evaluations down")
-		}
-		var rows []nrdb.NRDBResult
-		for _, m := range reQuoted.FindAllStringSubmatch(q, -1) {
-			if r, ok := byID[m[1]]; ok && len(r.evaluators) > 0 {
-				names := make([]interface{}, len(r.evaluators))
-				for i, e := range r.evaluators {
-					names[i] = e
-				}
-				rows = append(rows, nrdb.NRDBResult{"facet": r.id, "run_id": r.id, "uniques.metric_name": names})
-			}
-		}
-
-		return rows, nil
-
+		return f.evaluatorRows(q, byID)
 	case strings.Contains(q, "blob(nr.blob.chunk"):
-		f.calls["blob"]++
-		m := reRunEq.FindStringSubmatch(q)
-		require.NotNil(f.t, m, q)
-		r, ok := byID[m[1]]
-		if !ok || r.noBlob {
-			return nil, nil
-		}
-		if r.cfgFail {
-			return nil, errors.New("blob query failed")
-		}
-
-		return []nrdb.NRDBResult{blobRow("blob-"+r.id, "gzip", 1, gzipB64(f.t, r.cfg))}, nil
+		return f.blobRows(q, byID)
 	}
 
 	f.t.Fatalf("unexpected query: %s", q)
 
 	return nil, nil
+}
+
+// runsRows answers the query that lists the runs, newest event first and cut to the LIMIT, like NRDB.
+func (f *histFake) runsRows(q string) ([]nrdb.NRDBResult, error) {
+	f.calls["runs"]++
+	if f.failRuns != nil && f.failRuns(f.calls["runs"]) {
+		return nil, errors.New("nrql unavailable")
+	}
+
+	runs := append([]histRun(nil), f.runs...)
+	if m := reAtMost.FindStringSubmatch(q); m != nil {
+		bound, _ := strconv.ParseFloat(m[1], 64)
+		kept := runs[:0]
+		for _, r := range runs {
+			if r.startedAt <= bound {
+				kept = append(kept, r)
+			}
+		}
+		runs = kept
+	}
+	ts := func(r histRun) float64 {
+		if r.timestamp != 0 {
+			return r.timestamp
+		}
+
+		return r.startedAt + 3
+	}
+	sort.Slice(runs, func(i, j int) bool { return ts(runs[i]) > ts(runs[j]) })
+	if len(runs) > 100 {
+		runs = runs[:100]
+	}
+	var rows []nrdb.NRDBResult
+	for _, r := range runs {
+		rows = append(rows, nrdb.NRDBResult{"run_id": r.id, "started_at": r.startedAt, "timestamp": ts(r)})
+	}
+
+	return rows, nil
+}
+
+func (f *histFake) statusRows(q string, byID map[string]histRun) ([]nrdb.NRDBResult, error) {
+	f.calls["status"]++
+	if f.failStatus {
+		return nil, errors.New("status down")
+	}
+	var rows []nrdb.NRDBResult
+	for _, m := range reQuoted.FindAllStringSubmatch(q, -1) {
+		if r, ok := byID[m[1]]; ok {
+			rows = append(rows, nrdb.NRDBResult{"facet": r.id, "run_id": r.id, "status": r.status})
+		}
+	}
+
+	return rows, nil
+}
+
+func (f *histFake) evaluatorRows(q string, byID map[string]histRun) ([]nrdb.NRDBResult, error) {
+	f.calls["evals"]++
+	if f.failEvals {
+		return nil, errors.New("evaluations down")
+	}
+	var rows []nrdb.NRDBResult
+	for _, m := range reQuoted.FindAllStringSubmatch(q, -1) {
+		if r, ok := byID[m[1]]; ok && len(r.evaluators) > 0 {
+			names := make([]interface{}, len(r.evaluators))
+			for i, e := range r.evaluators {
+				names[i] = e
+			}
+			rows = append(rows, nrdb.NRDBResult{"facet": r.id, "run_id": r.id, "uniques.metric_name": names})
+		}
+	}
+
+	return rows, nil
+}
+
+func (f *histFake) blobRows(q string, byID map[string]histRun) ([]nrdb.NRDBResult, error) {
+	f.calls["blob"]++
+	m := reRunEq.FindStringSubmatch(q)
+	require.NotNil(f.t, m, q)
+	r, ok := byID[m[1]]
+	if !ok || r.noBlob {
+		return nil, nil
+	}
+	if r.cfgFail {
+		return nil, errors.New("blob query failed")
+	}
+
+	return []nrdb.NRDBResult{blobRow("blob-"+r.id, "gzip", 1, gzipB64(f.t, r.cfg))}, nil
 }
 
 func cfgFor(model string, label string, vars ...string) string {
@@ -357,7 +370,7 @@ func ids(runs []playgroundHistoryRun) []string {
 func TestHistoryOneRunInFull(t *testing.T) {
 	f := &histFake{t: t, runs: []histRun{{
 		id: "run-a", startedAt: 1796028278871, status: "SUCCESS",
-		evaluators: []string{"ANSWER_RELEVANCY", "MICROSOFT FOUNDARY EVALUATOR"},
+		evaluators: []string{"ANSWER_RELEVANCY", "MICROSOFT FOUNDRY EVALUATOR"},
 		cfg:        cfgFor("gpt-4o", "Variant A", "topic", "tone"),
 	}}}
 	opts, progress := histOpts(30)
@@ -371,7 +384,7 @@ func TestHistoryOneRunInFull(t *testing.T) {
 		StartedAt:  "2026-11-30T08:44:38Z",
 		Status:     "SUCCESS",
 		Variants:   []playgroundHistoryVariant{{"Variant A", "gpt-4o"}},
-		Evaluators: []string{"Answer relevancy", "MICROSOFT FOUNDARY EVALUATOR"},
+		Evaluators: []string{"Answer relevancy", "MICROSOFT FOUNDRY EVALUATOR"},
 		Variables:  []string{"topic", "tone"},
 	}, got[0])
 	assert.Empty(t, progress.String())
@@ -509,7 +522,7 @@ func TestHistoryVariantWithAnyMatchingModelCounts(t *testing.T) {
 func TestHistoryEvaluatorFilter(t *testing.T) {
 	f := &histFake{t: t, runs: []histRun{
 		{id: "run-a", startedAt: 4000, status: "SUCCESS", cfg: cfgFor("m", "A"), evaluators: []string{"TOXICITY", "ANSWER_RELEVANCY"}},
-		{id: "run-b", startedAt: 3000, status: "SUCCESS", cfg: cfgFor("m", "A"), evaluators: []string{"MICROSOFT FOUNDARY EVALUATOR"}},
+		{id: "run-b", startedAt: 3000, status: "SUCCESS", cfg: cfgFor("m", "A"), evaluators: []string{"MICROSOFT FOUNDRY EVALUATOR"}},
 		{id: "run-c", startedAt: 2000, status: "SUCCESS", cfg: cfgFor("m", "A")},
 		{id: "run-d", startedAt: 1000, status: "SUCCESS", cfg: cfgFor("m", "A"), evaluators: []string{"BIAS"}},
 	}}
@@ -523,8 +536,8 @@ func TestHistoryEvaluatorFilter(t *testing.T) {
 		{"label, any case", []string{"toxicity"}, []string{"run-a"}},
 		{"label with a space", []string{"answer relevancy"}, []string{"run-a"}},
 		{"stored name with underscore", []string{"answer_relevancy"}, []string{"run-a"}},
-		{"custom name", []string{"microsoft foundary evaluator"}, []string{"run-b"}},
-		{"several", []string{"bias", "microsoft foundary evaluator"}, []string{"run-b", "run-d"}},
+		{"custom name", []string{"microsoft foundry evaluator"}, []string{"run-b"}},
+		{"several", []string{"bias", "microsoft foundry evaluator"}, []string{"run-b", "run-d"}},
 		{"none match", []string{"nope"}, []string{}},
 	}
 	for _, c := range cases {

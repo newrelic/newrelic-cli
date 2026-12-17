@@ -49,6 +49,7 @@ export NEW_RELIC_ACCOUNT_ID="your-account-id"
   - `--run-id` — the run to read (required)
   - `--output-file` — write the config to this JSON file instead of printing it
 - **`newrelic aimonitoring playground evaluators`** — list the evaluators a playground run can use (managed and custom)
+- **`newrelic aimonitoring model-provider list`** — list the model providers set up for AI Monitoring evaluations in the current account
 
 ## Command Reference
 
@@ -402,6 +403,27 @@ newrelic aimonitoring playground evaluators
 ]
 ```
 
+### `aimonitoring model-provider list` - List AI Monitoring model providers
+
+Lists every `AI_PROVIDER_CONFIG` entity in the current account (`NEW_RELIC_ACCOUNT_ID` / `--accountId`), following `nextCursor` so every page is returned.
+
+```bash
+newrelic aimonitoring model-provider list --accountId 123
+```
+
+**Response:**
+
+```json
+[
+  {
+    "id": "MTIzfE5HRVB8QUlfUFJPVklERVJfQ09ORklHfDE",
+    "name": "OpenAI judge",
+    "description": "Judge model for support evals",
+    "enabled": true
+  }
+]
+```
+
 ### `aimonitoring playground run` - Start a playground run
 
 > **Needs access that customer API keys do not have yet.** Starting a run and creating the playground entity are not confirmed to work with a User API key. The command is written but not yet tested against a live account; `--dry-run` works today.
@@ -538,6 +560,7 @@ internal/aimonitoring/
 ├── command_playground_evaluators.go  # playground evaluators command
 ├── command_playground_run.go        # playground run command
 ├── command_playground_models.go     # playground models command
+├── command_model_provider_list.go   # model-provider list command
 ├── playground_results.go            # results polling, completeness rules, blob decoding
 ├── playground_history.go            # history listing, filters, variants and variable names
 ├── playground_config.go             # stored run config -> run input, output file
@@ -570,7 +593,8 @@ internal/aimonitoring/
 ├── playground_wizard_test.go
 ├── playground_wizard_flow_test.go
 ├── playground_models_test.go
-└── playground_evaluators_test.go
+├── playground_evaluators_test.go
+└── command_model_provider_list_test.go
 ```
 
 ## Additional Resources

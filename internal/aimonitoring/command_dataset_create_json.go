@@ -86,7 +86,7 @@ func createDatasetFromJSON(accountID int, name, mode, file, description string) 
 
 	result, err := client.NRClient.AIMonitoring.AimDatasetCreateWithContext(utils.SignalCtx, input)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create dataset: %w", err)
+		return nil, apiError("failed to create dataset", err)
 	}
 
 	return result, nil
