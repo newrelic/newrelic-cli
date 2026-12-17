@@ -154,6 +154,27 @@ func TestManagedEvaluators(t *testing.T) {
 		assert.Equal(t, "TOXICITY", got[0].ID)
 	})
 
+	t.Run("the same type in two cases is listed once, and a coming-soon type is recognised in any case", func(t *testing.T) {
+		f := defaultEvalFake(t)
+		f.entityJSON = managedJSON(
+			managedItem("TOXICITY", true),
+			managedItem("toxicity", true),
+			managedItem("Faithfulness", true),
+		)
+
+		got, err := listManagedPlaygroundEvaluators(context.Background(), f.run, 42)
+		require.NoError(t, err)
+		require.Len(t, got, 2)
+
+		status := map[string]string{}
+		for _, e := range got {
+			status[e.ID] = e.Status
+		}
+
+		assert.Equal(t, "coming soon", status["Faithfulness"])
+		assert.Equal(t, "available", status["TOXICITY"])
+	})
+
 	t.Run("looks the config up by account", func(t *testing.T) {
 		f := defaultEvalFake(t)
 		_, err := listManagedPlaygroundEvaluators(context.Background(), f.run, 42)

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/newrelic/newrelic-client-go/v2/pkg/nrdb"
@@ -620,7 +621,9 @@ func fillCompletion(entry *playgroundResult, row nrdb.NRDBResult, overflow map[s
 			// Not fetched yet, or the blob could not be read: say so.
 			entry.ResponseTruncated = true
 		}
-	case utf8.RuneCountInString(response) >= playgroundResponseInlineMax:
+	case len(utf16.Encode([]rune(response))) > playgroundResponseInlineMax:
+		// The service puts a value into a blob only when it is longer than the inline maximum, in UTF-16 units,
+		// so a longer text with no blob cannot be complete. Exactly the maximum is stored whole.
 		entry.ResponseTruncated = true
 	}
 
