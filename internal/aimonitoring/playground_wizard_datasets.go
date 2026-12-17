@@ -3,6 +3,7 @@ package aimonitoring
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -33,6 +34,9 @@ const (
 type playgroundDatasetRecord struct {
 	Input    string
 	Expected string
+
+	// Values are the {{variables}} this record fills in, named as the service names them (see recordValues).
+	Values map[string]string
 }
 
 // playgroundDatasetSource reads the datasets of the account.
@@ -66,7 +70,7 @@ func toPlaygroundDatasetRecords(records []aimonitoring.AimDatasetRecord) []playg
 	out := make([]playgroundDatasetRecord, 0, len(records))
 
 	for _, r := range records {
-		out = append(out, playgroundDatasetRecord{Input: recordInputText(r.Input), Expected: r.Expected})
+		out = append(out, playgroundDatasetRecord{Input: recordInputText(r.Input), Expected: r.Expected, Values: recordValues(r.Input)})
 	}
 
 	return out
@@ -116,6 +120,87 @@ func recordInputText(raw interface{}) string {
 	}
 
 	return string(b)
+}
+
+// recordValues are the {{variables}} a dataset record fills in, made the way the playground service makes them
+// (DatasetRecordMapper), so a value typed for a run matches what the service would have read:
+//   - a text record gives {{input}};
+//   - one turn gives one {{variable}} per column;
+//   - several turns give {{conversation}}.
+func recordValues(raw interface{}) map[string]string {
+	switch t := raw.(type) {
+	case string:
+		return map[string]string{"input": t}
+	case []interface{}:
+		switch {
+		case len(t) == 0:
+			return map[string]string{}
+		case len(t) > 1:
+			turns := make([]string, len(t))
+			for i, turn := range t {
+				turns[i] = formatTurn(turnValues(turn))
+			}
+
+			return map[string]string{"conversation": strings.Join(turns, "\n\n")}
+		default:
+			return turnValues(t[0])
+		}
+	}
+
+	return map[string]string{}
+}
+
+// turnValues are the columns of one turn as text; a turn that is not an object of columns is {{input}}.
+func turnValues(turn interface{}) map[string]string {
+	obj, ok := turn.(map[string]interface{})
+	if !ok {
+		return map[string]string{"input": valueText(turn)}
+	}
+
+	out := map[string]string{}
+
+	for name, v := range obj {
+		if v != nil {
+			out[name] = valueText(v)
+		}
+	}
+
+	return out
+}
+
+// valueText writes a value as text: a string as it is, anything else as JSON.
+func valueText(v interface{}) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprint(v)
+	}
+
+	return string(b)
+}
+
+// formatTurn writes a turn as "Role: content" when it has both, otherwise as one "name: value" line per column.
+func formatTurn(turn map[string]string) string {
+	if role, content := turn["role"], turn["content"]; role != "" && content != "" {
+		return strings.ToUpper(role[:1]) + role[1:] + ": " + content
+	}
+
+	names := make([]string, 0, len(turn))
+	for n := range turn {
+		names = append(names, n)
+	}
+
+	sort.Strings(names)
+
+	lines := make([]string, len(names))
+	for i, n := range names {
+		lines[i] = n + ": " + turn[n]
+	}
+
+	return strings.Join(lines, "\n")
 }
 
 func shorten(s string, n int) string {
@@ -219,9 +304,61 @@ func anyUsed(names []string, used map[string]bool) bool {
 	return false
 }
 
-// askDataset offers the datasets of the account. It returns nil when the user does not want one.
-// The variations are the prompts of the run, used to check that the dataset rows would be used at all.
-func (w *playgroundWizard) askDataset(variations []playgroundRunVariation) (*playgroundRunDataset, error) {
+// playgroundDatasetPick is the dataset, version and rows the user chose.
+type playgroundDatasetPick struct {
+	Dataset *playgroundRunDataset
+	Info    dataset
+	Rows    []playgroundPickedRow
+}
+
+// playgroundPickedRow is a chosen row: its position in the version and the values it fills in.
+type playgroundPickedRow struct {
+	Position int
+	Values   map[string]string
+}
+
+// columns are the names the chosen rows can fill in, sorted. The rows' own values are used when they have any,
+// otherwise the columns the dataset lists.
+func (p *playgroundDatasetPick) columns() []string {
+	seen := map[string]bool{}
+	names := []string{}
+
+	for _, r := range p.Rows {
+		for n := range r.Values {
+			if !seen[n] {
+				seen[n] = true
+				names = append(names, n)
+			}
+		}
+	}
+
+	if len(names) == 0 {
+		names = append(names, datasetVariableNames(p.Info)...)
+	}
+
+	sort.Strings(names)
+
+	return names
+}
+
+// askDataset offers the datasets of the account and then makes the run's rows from what was chosen. The prompts
+// are checked against the dataset's columns: a {{name}} the dataset does not have is replaced by a column, given a
+// value, or left as plain text, as the user decides.
+//
+// It returns the dataset reference to send (nil when there is none), typed rows when the user gave values for names
+// the dataset lacks (the dataset reference is then not sent, as the playground page does: the rows carry the values),
+// and the variations, whose prompts may have had a name replaced.
+func (w *playgroundWizard) askDataset(variations []playgroundRunVariation) (*playgroundRunDataset, []playgroundRunInputRow, []playgroundRunVariation, error) {
+	pick, err := w.pickDataset()
+	if err != nil || pick == nil {
+		return nil, nil, variations, err
+	}
+
+	return w.reconcileDataset(pick, variations)
+}
+
+// pickDataset asks for a dataset, a version and the rows. It returns nil when the user does not want a dataset.
+func (w *playgroundWizard) pickDataset() (*playgroundDatasetPick, error) {
 	use, err := w.prompt.Confirm("Do you want to use a dataset?", false)
 	if err != nil || !use {
 		return nil, err
@@ -267,24 +404,6 @@ func (w *playgroundWizard) askDataset(variations []playgroundRunVariation) (*pla
 	}
 
 	chosen := usable[di]
-
-	// Like the playground UI, a dataset none of whose columns appears in a prompt is not sent: its rows
-	// would not change what is asked, and every row would run the same prompt.
-	if vars := datasetVariableNames(chosen); len(vars) > 0 && !anyUsed(vars, promptVariableSet(variations)) {
-		w.say("\nNone of your prompts uses a variable of this dataset, so its rows would not change what is sent. The dataset has: %s.", strings.Join(vars, ", "))
-		w.say("Put one of them in a prompt, for example {{%s}}.", vars[0])
-
-		keep, err := w.prompt.Confirm("Use the dataset anyway?", false)
-		if err != nil {
-			return nil, err
-		}
-
-		if !keep {
-			w.say("Continuing without the dataset, as the playground does.")
-
-			return nil, nil
-		}
-	}
 
 	versions, err := w.datasets.Versions(chosen.ID)
 	if err != nil {
@@ -347,11 +466,196 @@ func (w *playgroundWizard) askDataset(variations []playgroundRunVariation) (*pla
 		}
 
 		rows := make([]string, len(picked))
+		out := make([]playgroundPickedRow, len(picked))
+
 		for i, p := range picked {
 			// The service takes the 0-based position of the row in the version, not the record id.
 			rows[i] = strconv.Itoa(p)
+			out[i] = playgroundPickedRow{Position: p, Values: records[p].Values}
 		}
 
-		return &playgroundRunDataset{DatasetEntityGuid: chosen.ID, DatasetEntityVersion: version.ID, Rows: rows}, nil
+		return &playgroundDatasetPick{
+			Dataset: &playgroundRunDataset{DatasetEntityGuid: chosen.ID, DatasetEntityVersion: version.ID, Rows: rows},
+			Info:    chosen,
+			Rows:    out,
+		}, nil
 	}
+}
+
+// reconcileDataset checks the {{names}} of the prompts against the columns of the chosen rows.
+func (w *playgroundWizard) reconcileDataset(pick *playgroundDatasetPick, variations []playgroundRunVariation) (*playgroundRunDataset, []playgroundRunInputRow, []playgroundRunVariation, error) {
+	cols := pick.columns()
+	colSet := map[string]bool{}
+
+	for _, c := range cols {
+		colSet[c] = true
+	}
+
+	// Without the names of the columns there is nothing to compare the prompts with.
+	if len(cols) == 0 {
+		return pick.Dataset, nil, variations, nil
+	}
+
+	used := promptVariableSet(variations)
+
+	// No {{name}} at all: the rows change nothing, and every row would send the same prompt.
+	if len(used) == 0 {
+		return w.keepUselessDataset(pick, variations, cols)
+	}
+
+	unmatched := []string{}
+
+	for name := range used {
+		if !colSet[name] {
+			unmatched = append(unmatched, name)
+		}
+	}
+
+	sort.Strings(unmatched)
+
+	typed := map[string]string{}
+	renamed := map[string]string{}
+
+	for _, name := range unmatched {
+		w.say("\n{{%s}} is not a column of this dataset. Its columns are: %s.", name, strings.Join(cols, ", "))
+
+		options := []string{}
+		actions := []string{}
+
+		if len(cols) > 0 {
+			options = append(options, fmt.Sprintf("Use a column of the dataset instead (replaces {{%s}} in your prompts)", name))
+			actions = append(actions, "column")
+		}
+
+		options = append(options, fmt.Sprintf("Type a value for {{%s}} (the same value for every row)", name), fmt.Sprintf("Leave {{%s}} as it is (it is sent as plain text)", name))
+		actions = append(actions, "value", "leave")
+
+		choice, err := w.prompt.Select(fmt.Sprintf("What should {{%s}} be?", name), options, 0)
+		if err != nil {
+			return nil, nil, variations, err
+		}
+
+		switch actions[choice] {
+		case "column":
+			ci, err := w.prompt.Select(fmt.Sprintf("Which column replaces {{%s}}?", name), cols, 0)
+			if err != nil {
+				return nil, nil, variations, err
+			}
+
+			renamed[name] = cols[ci]
+		case "value":
+			val, err := w.prompt.Input(fmt.Sprintf("Value for {{%s}}", name), "", func(s string) error {
+				if strings.TrimSpace(s) == "" {
+					return errors.New("a value is required")
+				}
+
+				return nil
+			})
+			if err != nil {
+				return nil, nil, variations, err
+			}
+
+			typed[name] = val
+		}
+	}
+
+	variations = renameVariables(variations, renamed)
+
+	// Nothing in the prompts comes from the dataset, and nothing is typed: the rows would change nothing.
+	if len(typed) == 0 && !anyUsed(cols, promptVariableSet(variations)) {
+		return w.keepUselessDataset(pick, variations, cols)
+	}
+
+	if len(typed) == 0 {
+		return pick.Dataset, nil, variations, nil
+	}
+
+	// A value typed for a name the dataset lacks means the rows carry the values, and the dataset itself is not
+	// sent: the playground page does the same, so the service never re-reads rows over what the user typed.
+	w.say("\nBecause you gave a value for a name the dataset lacks, the rows of the dataset are sent together with your values, and the dataset itself is not referenced (as the playground page does).")
+
+	return nil, typedRows(pick, promptVariableSet(variations), typed), variations, nil
+}
+
+// keepUselessDataset warns that the rows would change nothing and asks whether to go on with the dataset anyway.
+func (w *playgroundWizard) keepUselessDataset(pick *playgroundDatasetPick, variations []playgroundRunVariation, cols []string) (*playgroundRunDataset, []playgroundRunInputRow, []playgroundRunVariation, error) {
+	w.say("\nNone of your prompts uses a column of this dataset, so its rows would not change what is sent.")
+
+	if len(cols) > 0 {
+		w.say("The dataset has: %s. Put one of them in a prompt, for example {{%s}}.", strings.Join(cols, ", "), cols[0])
+	}
+
+	keep, err := w.prompt.Confirm("Use the dataset anyway?", false)
+	if err != nil {
+		return nil, nil, variations, err
+	}
+
+	if !keep {
+		w.say("Continuing without the dataset, as the playground does.")
+
+		return nil, nil, variations, nil
+	}
+
+	return pick.Dataset, nil, variations, nil
+}
+
+// renameVariables writes {{old}} as {{new}} in every message of the variations. The input is not modified.
+func renameVariables(variations []playgroundRunVariation, renamed map[string]string) []playgroundRunVariation {
+	if len(renamed) == 0 {
+		return variations
+	}
+
+	out := make([]playgroundRunVariation, len(variations))
+
+	for i, v := range variations {
+		v.Messages = append([]playgroundRunMessage{}, v.Messages...)
+
+		for j, m := range v.Messages {
+			for old, col := range renamed {
+				m.Content = strings.ReplaceAll(m.Content, "{{"+old+"}}", "{{"+col+"}}")
+			}
+
+			v.Messages[j] = m
+		}
+
+		out[i] = v
+	}
+
+	return out
+}
+
+// typedRows make one input row for each chosen row: the values the row fills in (only the names the prompts use,
+// like the playground page) plus the typed values.
+func typedRows(pick *playgroundDatasetPick, used map[string]bool, typed map[string]string) []playgroundRunInputRow {
+	rows := make([]playgroundRunInputRow, len(pick.Rows))
+
+	for i, r := range pick.Rows {
+		values := map[string]string{}
+
+		for n, v := range r.Values {
+			if used[n] {
+				values[n] = v
+			}
+		}
+
+		for n, v := range typed {
+			values[n] = v
+		}
+
+		names := make([]string, 0, len(values))
+		for n := range values {
+			names = append(names, n)
+		}
+
+		sort.Strings(names)
+
+		row := playgroundRunInputRow{InputID: strconv.Itoa(r.Position), Values: make([]playgroundRunVariable, 0, len(names))}
+		for _, n := range names {
+			row.Values = append(row.Values, playgroundRunVariable{Name: n, Value: values[n]})
+		}
+
+		rows[i] = row
+	}
+
+	return rows
 }

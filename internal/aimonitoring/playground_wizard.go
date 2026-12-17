@@ -178,12 +178,12 @@ func (w *playgroundWizard) run(ctx context.Context) (playgroundRunInput, error) 
 		}
 	}
 
-	in.Dataset, err = w.askDataset(in.Variations)
+	in.Dataset, in.Inputs, in.Variations, err = w.askDataset(in.Variations)
 	if err != nil {
 		return in, err
 	}
 
-	if in.Dataset == nil {
+	if in.Dataset == nil && len(in.Inputs) == 0 {
 		in.Inputs, err = w.askInputs(in.Variations)
 		if err != nil {
 			return in, err
@@ -615,20 +615,15 @@ func readPlaygroundDatasetFile(path string) (*playgroundRunDataset, []string) {
 	return checkPlaygroundDataset(ex)
 }
 
-// askInputs asks for a value for every {{placeholder}} the prompts use, when there is no dataset to give them.
+// askInputs asks for the values of the {{placeholders}} the prompts use, when there is no dataset to give them.
+// One set of values is one input: the prompts run once for it. A run can have up to 5 inputs, as in the playground
+// page, so one variable can be given several values by adding inputs.
 func (w *playgroundWizard) askInputs(variations []playgroundRunVariation) ([]playgroundRunInputRow, error) {
-	seen := map[string]bool{}
-	names := []string{}
+	used := promptVariableSet(variations)
+	names := make([]string, 0, len(used))
 
-	for _, v := range variations {
-		for _, m := range v.Messages {
-			for _, match := range playgroundVariablePattern.FindAllStringSubmatch(m.Content, -1) {
-				if !seen[match[1]] {
-					seen[match[1]] = true
-					names = append(names, match[1])
-				}
-			}
-		}
+	for n := range used {
+		names = append(names, n)
 	}
 
 	if len(names) == 0 {
@@ -636,26 +631,51 @@ func (w *playgroundWizard) askInputs(variations []playgroundRunVariation) ([]pla
 	}
 
 	sort.Strings(names)
-	w.say("\nYour prompts use placeholders. Enter a value for each one.")
+	w.say("\nYour prompts use placeholders. Enter a value for each one. Each set of values is one input, and the prompts run once for every input.")
 
-	row := playgroundRunInputRow{InputID: "input_1", Values: []playgroundRunVariable{}}
+	rows := []playgroundRunInputRow{}
 
-	for _, name := range names {
-		val, err := w.prompt.Input(fmt.Sprintf("Value for {{%s}}", name), "", func(s string) error {
-			if strings.TrimSpace(s) == "" {
-				return errors.New("a value is required")
+	for k := 1; k <= playgroundMaxInputs; k++ {
+		if k > 1 {
+			w.say("\nInput %d", k)
+		}
+
+		row := playgroundRunInputRow{InputID: fmt.Sprintf("input_%d", k), Values: []playgroundRunVariable{}}
+
+		for _, name := range names {
+			val, err := w.prompt.Input(fmt.Sprintf("Value for {{%s}} (input %d)", name, k), "", func(s string) error {
+				if strings.TrimSpace(s) == "" {
+					return errors.New("a value is required")
+				}
+
+				return nil
+			})
+			if err != nil {
+				return nil, err
 			}
 
-			return nil
-		})
+			row.Values = append(row.Values, playgroundRunVariable{Name: name, Value: val})
+		}
+
+		rows = append(rows, row)
+
+		if k == playgroundMaxInputs {
+			w.say("\nThat is the most a run can have: %d inputs.", playgroundMaxInputs)
+
+			break
+		}
+
+		more, err := w.prompt.Confirm("Add another input (another set of values)?", false)
 		if err != nil {
 			return nil, err
 		}
 
-		row.Values = append(row.Values, playgroundRunVariable{Name: name, Value: val})
+		if !more {
+			break
+		}
 	}
 
-	return []playgroundRunInputRow{row}, nil
+	return rows, nil
 }
 
 func (w *playgroundWizard) askEvaluators(ctx context.Context) ([]string, error) {

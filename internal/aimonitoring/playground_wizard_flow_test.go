@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,7 +58,7 @@ func defaultFakeDatasets() *fakeDatasets {
 	}
 
 	rec := func(in, exp string) playgroundDatasetRecord {
-		return playgroundDatasetRecord{Input: in, Expected: exp}
+		return playgroundDatasetRecord{Input: in, Expected: exp, Values: map[string]string{"input": in, "expected": exp}}
 	}
 
 	return &fakeDatasets{
@@ -413,7 +414,7 @@ func TestWizardPlaceholdersAskForValues(t *testing.T) {
 		firstModel(),
 		[]step{sel("Model settings", 1)},
 		prompts("", "Hi {{name}}, about {{topic}} and {{name}}"),
-		[]step{conf("another variant", false), conf("dataset", false), in("{{name}}", "Bob"), in("{{topic}}", "billing"), conf("evaluators", false)},
+		[]step{conf("another variant", false), conf("dataset", false), in("{{name}}", "Bob"), in("{{topic}}", "billing"), conf("Add another input", false), conf("evaluators", false)},
 	))
 
 	in, err := w.run(context.Background())
@@ -652,7 +653,7 @@ func TestPromptEditorCancelled(t *testing.T) {
 func TestDatasetDeclined(t *testing.T) {
 	w, _, _ := promptWizard(t, []step{conf("use a dataset", false)})
 
-	ds, err := w.askDataset(usesInput)
+	ds, _, _, err := w.askDataset(usesInput)
 	require.NoError(t, err)
 	assert.Nil(t, ds)
 }
@@ -683,7 +684,7 @@ func TestDatasetPickedFromTheAccount(t *testing.T) {
 		onMulti: func(options []string) []int { rows = options; return []int{0, 2} },
 	}
 
-	ds, err := w.askDataset(usesInput)
+	ds, _, _, err := w.askDataset(usesInput)
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{"alpha text · v1", "Refund Eval · v2 · input, expected"}, offered, "sorted by name; the multi-turn dataset is not offered")
@@ -699,59 +700,143 @@ func TestDatasetPickedFromTheAccount(t *testing.T) {
 	assert.Contains(t, out.String(), "Showing the first 6 of 7 records", "the list is shorter than the version's record count")
 }
 
-func TestDatasetWarnsWhenNoPromptUsesItsVariables(t *testing.T) {
-	noPlaceholder := []playgroundRunVariation{{Messages: []playgroundRunMessage{{"USER", "say hello"}}}}
+// pickSteps are the questions up to the rows of the first dataset: Refund Eval, its newest version, rows 0 and 1.
+func pickSteps() []step {
+	return []step{conf("use a dataset", true), sel("Dataset", 1), sel("Version of", 0), multi("Records to run", []int{0, 1})}
+}
 
+func promptOf(text string) []playgroundRunVariation {
+	return []playgroundRunVariation{{Messages: []playgroundRunMessage{{"USER", text}}}}
+}
+
+func TestDatasetWithNoPlaceholderAtAllAsksWhetherToKeepIt(t *testing.T) {
 	t.Run("declined: continues without the dataset, as the playground does", func(t *testing.T) {
-		w, p, out := promptWizard(t, []step{conf("use a dataset", true), sel("Dataset", 1), conf("Use the dataset anyway", false)})
+		w, p, out := promptWizard(t, append(pickSteps(), conf("Use the dataset anyway", false)))
 
-		ds, err := w.askDataset(noPlaceholder)
+		ds, inputs, _, err := w.askDataset(promptOf("say hello"))
 		require.NoError(t, err)
 		assert.Nil(t, ds)
-		assert.Empty(t, p.steps, "no version or record questions after declining")
-		assert.Contains(t, out.String(), "None of your prompts uses a variable of this dataset")
-		assert.Contains(t, out.String(), "The dataset has: input, expected.")
-		assert.Contains(t, out.String(), "{{input}}")
+		assert.Empty(t, inputs)
+		assert.Empty(t, p.steps)
+		assert.Contains(t, out.String(), "None of your prompts uses a column of this dataset")
+		assert.Contains(t, out.String(), "The dataset has: expected, input.")
+		assert.Contains(t, out.String(), "for example {{expected}}")
 		assert.Contains(t, out.String(), "without the dataset")
 	})
 
-	t.Run("kept anyway: goes on to the version and the records", func(t *testing.T) {
-		w, _, _ := promptWizard(t, []step{
-			conf("use a dataset", true), sel("Dataset", 1), conf("Use the dataset anyway", true),
-			sel("Version of", 0), multi("Records to run", []int{0}),
-		})
+	t.Run("kept anyway", func(t *testing.T) {
+		w, _, _ := promptWizard(t, append(pickSteps(), conf("Use the dataset anyway", true)))
 
-		ds, err := w.askDataset(noPlaceholder)
+		ds, _, _, err := w.askDataset(promptOf("say hello"))
 		require.NoError(t, err)
 		require.NotNil(t, ds)
-		assert.Equal(t, []string{"0"}, ds.Rows)
-	})
-
-	t.Run("a prompt that names a different variable still warns", func(t *testing.T) {
-		other := []playgroundRunVariation{{Messages: []playgroundRunMessage{{"USER", "Question: {{question}}"}}}}
-		w, _, out := promptWizard(t, []step{conf("use a dataset", true), sel("Dataset", 1), conf("Use the dataset anyway", false)})
-
-		_, err := w.askDataset(other)
-		require.NoError(t, err)
-		assert.Contains(t, out.String(), "None of your prompts uses a variable")
-	})
-
-	t.Run("a prompt that uses one of the variables does not warn", func(t *testing.T) {
-		w, _, out := promptWizard(t, []step{conf("use a dataset", true), sel("Dataset", 1), sel("Version of", 0), multi("Records to run", []int{0})})
-
-		_, err := w.askDataset([]playgroundRunVariation{{Messages: []playgroundRunMessage{{"USER", "Is {{expected}} right for {{input}}?"}}}})
-		require.NoError(t, err)
-		assert.NotContains(t, out.String(), "None of your prompts")
-	})
-
-	t.Run("a text dataset has the variable input", func(t *testing.T) {
-		assert.Equal(t, []string{"input"}, datasetVariableNames(dataset{Mode: "TEXT"}))
-		assert.Equal(t, []string{"a", "b"}, datasetVariableNames(dataset{Mode: "SINGLE_TURN", Variables: []string{"a", "b"}}))
-		assert.Empty(t, datasetVariableNames(dataset{Mode: "SINGLE_TURN"}), "unknown variables: no warning is possible")
+		assert.Equal(t, []string{"0", "1"}, ds.Rows)
 	})
 }
 
-func TestDatasetWarningIsSkippedWhenTheVariablesAreUnknown(t *testing.T) {
+func TestDatasetPlaceholdersThatMatchAskNothing(t *testing.T) {
+	w, p, out := promptWizard(t, pickSteps())
+
+	ds, inputs, vars, err := w.askDataset(promptOf("Is {{expected}} right for {{input}}?"))
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+	assert.Empty(t, inputs)
+	assert.Equal(t, "Is {{expected}} right for {{input}}?", vars[0].Messages[0].Content)
+	assert.Empty(t, p.steps)
+	assert.NotContains(t, out.String(), "is not a column")
+}
+
+func TestDatasetAPlaceholderTheDatasetLacksCanBeReplacedByAColumn(t *testing.T) {
+	w, p, out := promptWizard(t, append(pickSteps(),
+		sel("What should {{question}} be?", 0),
+		sel("Which column replaces {{question}}", 1), // the columns are expected, input
+	))
+
+	in := promptOf("Q: {{question}}. Again: {{question}}. Fine: {{input}}")
+	ds, inputs, vars, err := w.askDataset(in)
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	require.NotNil(t, ds, "the dataset is still referenced")
+	assert.Empty(t, inputs)
+	assert.Equal(t, "Q: {{input}}. Again: {{input}}. Fine: {{input}}", vars[0].Messages[0].Content, "every copy is replaced")
+	assert.Contains(t, out.String(), "{{question}} is not a column of this dataset. Its columns are: expected, input.")
+	assert.Equal(t, "Q: {{question}}. Again: {{question}}. Fine: {{input}}", in[0].Messages[0].Content, "the original prompts are not modified")
+}
+
+func TestDatasetAPlaceholderTheDatasetLacksCanBeGivenAValue(t *testing.T) {
+	w, p, out := promptWizard(t, append(pickSteps(),
+		sel("What should {{tone}} be?", 1), // type a value
+		in("Value for {{tone}}", "formal"),
+	))
+
+	ds, inputs, _, err := w.askDataset(promptOf("Answer {{input}} in a {{tone}} tone"))
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	assert.Nil(t, ds, "the dataset is not referenced: the rows carry the values, as the playground page does")
+	require.Len(t, inputs, 2, "one input for each chosen row")
+
+	assert.Equal(t, "0", inputs[0].InputID, "the row position, so results name the row the same way")
+	assert.Equal(t, []playgroundRunVariable{{"input", "How much is refundable?"}, {"tone", "formal"}}, inputs[0].Values)
+	assert.Equal(t, "1", inputs[1].InputID)
+	assert.Equal(t, []playgroundRunVariable{{"input", "Cancel my order"}, {"tone", "formal"}}, inputs[1].Values)
+	assert.Contains(t, out.String(), "the dataset itself is not referenced")
+
+	run := playgroundRunInput{Variations: promptOf("Answer {{input}} in a {{tone}} tone"), Inputs: inputs}
+	run.Variations[0].VariationID, run.Variations[0].ProviderID, run.Variations[0].ModelID = "v", "p", "m"
+	assert.NoError(t, validatePlaygroundRunInput(normalizePlaygroundRunInput(run)), "the result is a run the checks accept")
+}
+
+func TestDatasetColumnsTheMessagesDoNotUseAreNotSentAsInputs(t *testing.T) {
+	w, _, _ := promptWizard(t, append(pickSteps(), sel("What should {{tone}} be?", 1), in("Value for {{tone}}", "formal")))
+
+	_, inputs, _, err := w.askDataset(promptOf("Answer in a {{tone}} tone: {{input}}"))
+	require.NoError(t, err)
+
+	for _, row := range inputs {
+		names := []string{}
+		for _, v := range row.Values {
+			names = append(names, v.Name)
+		}
+
+		assert.NotContains(t, names, "expected", "only the names a prompt uses, like the playground page")
+	}
+}
+
+func TestDatasetAPlaceholderCanBeLeftAsPlainText(t *testing.T) {
+	w, _, _ := promptWizard(t, append(pickSteps(), sel("What should {{note}} be?", 2)))
+
+	ds, inputs, vars, err := w.askDataset(promptOf("{{input}} {{note}}"))
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+	assert.Empty(t, inputs)
+	assert.Equal(t, "{{input}} {{note}}", vars[0].Messages[0].Content)
+}
+
+func TestDatasetEveryUnmatchedNameIsAskedInOrder(t *testing.T) {
+	w, p, _ := promptWizard(t, append(pickSteps(),
+		sel("What should {{alpha}} be?", 1), in("Value for {{alpha}}", "A"),
+		sel("What should {{beta}} be?", 0), sel("Which column replaces {{beta}}", 1),
+		sel("What should {{gamma}} be?", 2),
+	))
+
+	_, inputs, vars, err := w.askDataset(promptOf("{{gamma}} {{beta}} {{alpha}}"))
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	assert.Equal(t, "{{gamma}} {{input}} {{alpha}}", vars[0].Messages[0].Content)
+	assert.Len(t, inputs, 2, "a typed value was given, so the rows are sent as inputs")
+}
+
+func TestDatasetWhenNothingFromTheDatasetIsLeftItAsksAgain(t *testing.T) {
+	w, p, _ := promptWizard(t, append(pickSteps(), sel("What should {{note}} be?", 2), conf("Use the dataset anyway", false)))
+
+	ds, inputs, _, err := w.askDataset(promptOf("only {{note}}"))
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	assert.Nil(t, ds)
+	assert.Empty(t, inputs)
+}
+
+func TestDatasetWarningIsSkippedWhenTheColumnsAreUnknown(t *testing.T) {
 	fake := defaultFakeDatasets()
 	fake.datasets = []dataset{{ID: "D-X", Name: "x", Mode: "SINGLE_TURN", LatestVersion: 1, LatestVersionID: "V-X"}}
 	fake.versions = map[string][]datasetVersion{"D-X": {{ID: "V-X", AimDataset: "D-X", Version: 1}}}
@@ -760,10 +845,42 @@ func TestDatasetWarningIsSkippedWhenTheVariablesAreUnknown(t *testing.T) {
 	w, _, out := promptWizard(t, []step{conf("use a dataset", true), sel("Dataset", 0), sel("Version of", 0), multi("Records to run", []int{0})})
 	w.datasets = fake
 
-	ds, err := w.askDataset([]playgroundRunVariation{{Messages: []playgroundRunMessage{{"USER", "no placeholder"}}}})
+	ds, _, _, err := w.askDataset(promptOf("no placeholder"))
 	require.NoError(t, err)
 	require.NotNil(t, ds)
 	assert.NotContains(t, out.String(), "None of your prompts")
+	assert.NotContains(t, out.String(), "is not a column")
+}
+
+func TestDatasetVariableNames(t *testing.T) {
+	assert.Equal(t, []string{"input"}, datasetVariableNames(dataset{Mode: "TEXT"}))
+	assert.Equal(t, []string{"a", "b"}, datasetVariableNames(dataset{Mode: "SINGLE_TURN", Variables: []string{"a", "b"}}))
+	assert.Empty(t, datasetVariableNames(dataset{Mode: "SINGLE_TURN"}))
+}
+
+func TestRecordValuesFollowTheServicesMapping(t *testing.T) {
+	turn := func(m map[string]interface{}) []interface{} { return []interface{}{m} }
+
+	assert.Equal(t, map[string]string{"input": "plain text"}, recordValues("plain text"), "a text record fills {{input}}")
+	assert.Equal(t,
+		map[string]string{"customer_message": "hi", "days_since_purchase": "20", "order_amount": "49.5", "vip": "true"},
+		recordValues(turn(map[string]interface{}{"customer_message": "hi", "days_since_purchase": 20.0, "order_amount": 49.5, "vip": true, "gone": nil})),
+		"one turn gives a variable per column, text as it is, other values as JSON, null left out")
+	assert.Equal(t, map[string]string{"input": "42"}, recordValues([]interface{}{42.0}), "a turn that is not an object of columns is {{input}}")
+	assert.Equal(t, map[string]string{"conversation": "User: hello\n\nAssistant: hi"},
+		recordValues([]interface{}{map[string]interface{}{"role": "user", "content": "hello"}, map[string]interface{}{"role": "assistant", "content": "hi"}}))
+	assert.Empty(t, recordValues(nil))
+	assert.Empty(t, recordValues([]interface{}{}))
+	assert.Empty(t, recordValues(map[string]interface{}{"a": "b"}), "an object that is not a list of turns fills nothing")
+}
+
+func TestRenameVariablesLeavesTheOriginalAlone(t *testing.T) {
+	in := promptOf("{{a}} {{b}}")
+	out := renameVariables(in, map[string]string{"a": "x"})
+
+	assert.Equal(t, "{{x}} {{b}}", out[0].Messages[0].Content)
+	assert.Equal(t, "{{a}} {{b}}", in[0].Messages[0].Content)
+	assert.Equal(t, in, renameVariables(in, nil))
 }
 
 func TestDatasetAnOlderVersionCanBePinned(t *testing.T) {
@@ -774,7 +891,7 @@ func TestDatasetAnOlderVersionCanBePinned(t *testing.T) {
 		multi("Records to run", []int{0}),
 	})
 
-	ds, err := w.askDataset(usesInput)
+	ds, _, _, err := w.askDataset(usesInput)
 	require.NoError(t, err)
 	assert.Equal(t, "V-REFUND-1", ds.DatasetEntityVersion)
 	assert.Equal(t, []string{"0"}, ds.Rows)
@@ -790,7 +907,7 @@ func TestDatasetAtMostFiveRecordsAreTaken(t *testing.T) {
 		multi("Records to run", []int{0, 1, 2, 3, 4}),
 	})
 
-	ds, err := w.askDataset(usesInput)
+	ds, _, _, err := w.askDataset(usesInput)
 	require.NoError(t, err)
 	assert.Empty(t, p.steps)
 	assert.Len(t, ds.Rows, 5)
@@ -825,7 +942,7 @@ func TestDatasetEdgeCases(t *testing.T) {
 				w.prompt.(*scriptedPrompter).steps = []step{conf("use a dataset", true), sel("Dataset", 0)}
 			}
 
-			ds, err := w.askDataset(usesInput)
+			ds, _, _, err := w.askDataset(usesInput)
 			require.NoError(t, err)
 			assert.Nil(t, ds)
 			assert.Contains(t, out.String(), tc.want)
@@ -840,7 +957,7 @@ func TestDatasetReadFailuresAreErrors(t *testing.T) {
 	w, _, _ := promptWizard(t, []step{conf("use a dataset", true)})
 	w.datasets = fake
 
-	_, err := w.askDataset(usesInput)
+	_, _, _, err := w.askDataset(usesInput)
 	assert.ErrorContains(t, err, "failed to read the datasets")
 	assert.ErrorContains(t, err, "503")
 }
@@ -849,7 +966,7 @@ func TestDatasetNotAvailableContinuesWithoutOne(t *testing.T) {
 	w, _, out := promptWizard(t, []step{conf("use a dataset", true)})
 	w.datasets = nil
 
-	ds, err := w.askDataset(usesInput)
+	ds, _, _, err := w.askDataset(usesInput)
 	require.NoError(t, err)
 	assert.Nil(t, ds)
 	assert.Contains(t, out.String(), "cannot be read here")
@@ -970,4 +1087,37 @@ func TestOptionalSettingWithAChoiceCanBeLeftUnset(t *testing.T) {
 	got, err := w.askParameter(param, false)
 	require.NoError(t, err)
 	assert.Equal(t, "", got)
+}
+
+func TestAskInputsCanAddSeveralInputs(t *testing.T) {
+	w, p, _ := promptWizard(t, []step{
+		in("{{name}} (input 1)", "Ann"), conf("Add another input", true),
+		in("{{name}} (input 2)", "Bob"), conf("Add another input", false),
+	})
+
+	rows, err := w.askInputs(promptOf("Hi {{name}}"))
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	assert.Equal(t, []playgroundRunInputRow{
+		{InputID: "input_1", Values: []playgroundRunVariable{{"name", "Ann"}}},
+		{InputID: "input_2", Values: []playgroundRunVariable{{"name", "Bob"}}},
+	}, rows)
+}
+
+func TestAskInputsStopsAtTheMaximum(t *testing.T) {
+	steps := []step{}
+	for k := 1; k <= playgroundMaxInputs; k++ {
+		steps = append(steps, in(fmt.Sprintf("{{name}} (input %d)", k), "v"))
+		if k < playgroundMaxInputs {
+			steps = append(steps, conf("Add another input", true))
+		}
+	}
+
+	w, p, out := promptWizard(t, steps)
+
+	rows, err := w.askInputs(promptOf("Hi {{name}}"))
+	require.NoError(t, err)
+	assert.Empty(t, p.steps)
+	assert.Len(t, rows, playgroundMaxInputs)
+	assert.Contains(t, out.String(), "That is the most a run can have")
 }
