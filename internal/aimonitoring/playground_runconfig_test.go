@@ -317,3 +317,71 @@ func TestARunConfigMayHoldItsDatasetInYAML(t *testing.T) {
 	require.NotNil(t, cfg.Dataset)
 	assert.Equal(t, "DS", cfg.Dataset.DatasetEntityGuid)
 }
+
+func TestSettingsLeftBlankOrNullAreNotSent(t *testing.T) {
+	cfg := goodConfig(t)
+	cfg.Variants[0].Params = map[string]interface{}{"temperature": nil, "topP": "", "stop": "  ", "n": 3.0, "seed": "abc", "flag": true}
+
+	in, err := buildPlaygroundRunInput(cfg, "f", cfgProviders, cfgEvaluators)
+	require.NoError(t, err)
+	assert.Equal(t, []playgroundRunKV{{"flag", "true"}, {"n", "3"}, {"seed", "abc"}}, in.Variations[0].ModelParams,
+		"null and blank settings are dropped, as the UI drops empty values; none is sent as <nil>")
+}
+
+func TestASettingThatIsAListOrAnObjectIsRefused(t *testing.T) {
+	cfg := goodConfig(t)
+	cfg.Variants[0].Params = map[string]interface{}{
+		"stop":  []interface{}{"a", "b"},
+		"extra": map[string]interface{}{"x": 1},
+		"yaml":  map[interface{}]interface{}{"x": 1},
+	}
+
+	_, err := buildPlaygroundRunInput(cfg, "f", cfgProviders, cfgEvaluators)
+	problems := problemsOf(t, err)
+	assert.Len(t, problems, 3)
+
+	for _, p := range problems {
+		assert.Contains(t, p.Text, "must be a number, text or true or false")
+	}
+}
+
+func TestSeveralProvidersWithTheSameNameAreNotGuessed(t *testing.T) {
+	providers := append([]playgroundProvider{{ID: "P3", Name: "My-OpenAI"}}, cfgProviders...)
+	cfg := goodConfig(t) // provider "MY-OPENAI"
+
+	_, err := buildPlaygroundRunInput(cfg, "f", providers, cfgEvaluators)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `matches 2 providers (ids: P3, P1)`)
+
+	cfg.Variants[0].Model.Provider = "P3"
+	in, err := buildPlaygroundRunInput(cfg, "f", providers, cfgEvaluators)
+	require.NoError(t, err, "the id picks one")
+	assert.Equal(t, "P3", in.Variations[0].ProviderID)
+}
+
+func TestAComingSoonEvaluatorIsRefusedInAConfig(t *testing.T) {
+	cfg := goodConfig(t)
+	cfg.Evaluators = []string{"faithfulness", "TOXICITY"}
+	evals := append([]playgroundEvaluator{{ID: "FAITHFULNESS", Name: "Faithfulness", Type: "managed", Status: playgroundEvaluatorComingSoon}}, cfgEvaluators...)
+
+	_, err := buildPlaygroundRunInput(cfg, "f", cfgProviders, evals)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `evaluator "faithfulness" is coming soon`)
+}
+
+func TestARelativeDatasetFileIsReadFromTheFolderOfTheRunFile(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ds.json"), []byte(`{"datasetEntityGuid":"G","datasetEntityVersion":"V","rows":["0"]}`), 0o600))
+
+	cfg := goodConfig(t)
+	cfg.Inputs = nil
+	cfg.DatasetFile = "ds.json"
+
+	in, err := buildPlaygroundRunInput(cfg, filepath.Join(dir, "run.json"), cfgProviders, cfgEvaluators)
+	require.NoError(t, err, "found next to the run file, wherever the command is run from")
+	assert.Equal(t, "G", in.Dataset.DatasetEntityGuid)
+
+	_, err = buildPlaygroundRunInput(cfg, "-", cfgProviders, cfgEvaluators)
+	require.Error(t, err, "with the run file on standard input there is no folder: the current one is used")
+	assert.Contains(t, err.Error(), "cannot be read")
+}

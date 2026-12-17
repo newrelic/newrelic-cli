@@ -45,7 +45,8 @@ a JSON or YAML file instead.
 
 To work from a file: "run --json" saves a run template (playground-run.json), edit it, check it with
 --dry-run and start it with --file. A dataset goes in its own file: "run --dataset-json"
-saves a template (playground-dataset.json) and the run file points to it with "datasetFile".
+saves a template (playground-dataset.json) and the run file points to it with "datasetFile"
+(a relative path is read from the folder of the run file).
 Before anything starts, the files are checked and every problem is listed with its place.
 
 From a file: the command finds (or creates) your playground entity, starts the run and

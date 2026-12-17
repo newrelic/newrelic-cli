@@ -213,7 +213,8 @@ func variantMessages(v playgroundWizardVariant) []playgroundRunMessage {
 func (w *playgroundWizard) loadProviders(ctx context.Context) ([]playgroundProvider, bool, error) {
 	providers, err := listPlaygroundProviders(ctx, w.graph, w.accountID)
 	if err == nil {
-		return providers, true, nil
+		// A provider type the playground page hides (for example NERD_COMPLETION) is not offered here either.
+		return selectPlaygroundProviders(providers, "", ""), true, nil
 	}
 
 	providers, namesErr := listPlaygroundProviderNames(ctx, w.graph, w.accountID)

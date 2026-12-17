@@ -129,6 +129,10 @@ func TestValidatePlaygroundRunInput(t *testing.T) {
 			in.Inputs = nil
 			in.Dataset = &playgroundRunDataset{DatasetEntityGuid: "g", DatasetEntityVersion: "v", Rows: []string{"1", "1"}}
 		}, "repeats row 1"},
+		"empty message": {func(in *playgroundRunInput) { in.Variations[0].Messages[0].Content = "  " }, "message 1 is empty"},
+		"an input row lacks a placeholder's value": {func(in *playgroundRunInput) {
+			in.Inputs = []playgroundRunInputRow{{InputID: "i1", Values: []playgroundRunVariable{{Name: "other", Value: "x"}}}}
+		}, `a message uses {{name}} but input "i1" has no value for it`},
 		"inputs and a dataset together": {func(in *playgroundRunInput) {
 			in.Dataset = &playgroundRunDataset{DatasetEntityGuid: "g", DatasetEntityVersion: "v", Rows: []string{"0"}}
 		}, "both inputs and a dataset"},
@@ -355,4 +359,15 @@ func TestLoadStartedRunMeta_OtherErrorsAreNotRetried(t *testing.T) {
 	})
 	assert.ErrorContains(t, err, "boom")
 	assert.Equal(t, 1, attempts)
+}
+
+func TestFindPlaygroundEntityNeverReportsNotFoundWhenTheSearchRanOutOfPages(t *testing.T) {
+	endless := func(_ context.Context, _ string, _ map[string]interface{}, resp interface{}) error {
+		return json.Unmarshal([]byte(`{"actor":{"entityManagement":{"entitySearch":{"nextCursor":"more","entities":[]}}}}`), resp)
+	}
+
+	id, err := getOrCreatePlaygroundEntity(context.Background(), endless, 1, 7)
+	require.Error(t, err, "not found is not certain, so a second entity must not be created")
+	assert.Empty(t, id)
+	assert.Contains(t, err.Error(), "not creating another one")
 }

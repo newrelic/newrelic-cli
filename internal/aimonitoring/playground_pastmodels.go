@@ -1,6 +1,7 @@
 package aimonitoring
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,9 +25,11 @@ type playgroundPastModel struct {
 
 type playgroundPastConfig struct {
 	Variations []struct {
-		ProviderID  string            `json:"providerId"`
-		ModelID     string            `json:"modelId"`
-		ModelParams []playgroundRunKV `json:"modelParams"`
+		ProviderID string `json:"providerId"`
+		ModelID    string `json:"modelId"`
+		// The service stores a variation's settings as "params"; "modelParams" is accepted too, like "config" does.
+		Params      json.RawMessage `json:"params"`
+		ModelParams json.RawMessage `json:"modelParams"`
 	} `json:"variations"`
 }
 
@@ -76,7 +79,18 @@ func listPastModelsForProvider(ctx context.Context, nrql playgroundNRQLFunc, use
 		for _, v := range cfg.Variations {
 			if v.ProviderID == providerID && v.ModelID != "" && !seen[v.ModelID] {
 				seen[v.ModelID] = true
-				out = append(out, playgroundPastModel{ModelID: v.ModelID, Params: v.ModelParams})
+
+				raw := v.Params
+				if len(bytes.TrimSpace(raw)) == 0 {
+					raw = v.ModelParams
+				}
+
+				params, err := keyValuesFromRaw(raw, "key", "value")
+				if err != nil || len(params) == 0 {
+					params = nil
+				}
+
+				out = append(out, playgroundPastModel{ModelID: v.ModelID, Params: params})
 			}
 		}
 	}

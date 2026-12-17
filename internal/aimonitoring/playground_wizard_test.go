@@ -123,7 +123,8 @@ type wizardGraph struct {
 const (
 	wizProviders = `{"actor":{"entityManagement":{"entitySearch":{"nextCursor":"","entities":[
 	 {"id":"P1","name":"my-openai","providerType":"OPENAI","scope":{"id":"1","type":"ACCOUNT"}},
-	 {"id":"P2","name":"claude-prod","providerType":"ANTHROPIC","scope":{"id":"1","type":"ACCOUNT"}}]}}}}`
+	 {"id":"P2","name":"claude-prod","providerType":"ANTHROPIC","scope":{"id":"1","type":"ACCOUNT"}},
+	 {"id":"P9","name":"nerd","providerType":"NERD_COMPLETION","scope":{"id":"1","type":"ACCOUNT"}}]}}}}`
 	wizModels = `{"actor":{"aiMonitoring":{"modelsForProvider":{"models":[
 	 {"id":"gpt-4o","name":"GPT-4o","parameters":[
 	   {"key":"temperature","name":"Temperature","description":"Randomness","type":"FLOAT","defaultValue":"1","minValue":0,"maxValue":2},

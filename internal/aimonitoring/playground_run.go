@@ -226,6 +226,10 @@ func validatePlaygroundRunInput(in playgroundRunInput) error {
 				hasUser = true
 			}
 
+			if strings.TrimSpace(m.Content) == "" {
+				return fmt.Errorf("%s: message %d is empty", where, j+1)
+			}
+
 			n := utf16Len(m.Content)
 			if n > playgroundMaxBlockChars {
 				return fmt.Errorf("%s: message %d is longer than %d characters", where, j+1, playgroundMaxBlockChars)
@@ -270,6 +274,27 @@ func validatePlaygroundRunInput(in playgroundRunInput) error {
 
 	if usesPlaceholders && len(in.Inputs) == 0 && in.Dataset == nil {
 		return errors.New("the messages use {{placeholders}} but the file has no inputs or dataset to fill them")
+	}
+
+	// The service leaves a placeholder as it is in the prompt when a row has no value for it.
+	if len(in.Inputs) > 0 {
+		for name := range promptVariableSet(in.Variations) {
+			for _, row := range in.Inputs {
+				found := false
+
+				for _, v := range row.Values {
+					if v.Name == name {
+						found = true
+
+						break
+					}
+				}
+
+				if !found {
+					return fmt.Errorf("a message uses {{%s}} but input %q has no value for it", name, row.InputID)
+				}
+			}
+		}
 	}
 
 	return nil
@@ -337,7 +362,8 @@ func findPlaygroundEntity(ctx context.Context, graph playgroundGraphFunc, accoun
 		cursor = search.NextCursor
 	}
 
-	return "", nil
+	// Not finding the entity because the search stopped early would create a second one and split the run history.
+	return "", fmt.Errorf("the playground entities could not all be searched (%d pages): not creating another one", maxEntitySearchPages)
 }
 
 // createPlaygroundEntity creates the user's playground entity in the account and returns its id.

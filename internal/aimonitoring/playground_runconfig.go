@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -264,13 +265,25 @@ func quotedList(items []string) string {
 // paramString writes a parameter value the way the service takes it: as text.
 func paramString(v interface{}) string {
 	switch t := v.(type) {
+	case nil:
+		return ""
 	case float64:
 		return strconv.FormatFloat(t, 'f', -1, 64)
 	case string:
-		return t
+		return strings.TrimSpace(t)
 	default:
 		return fmt.Sprint(t)
 	}
+}
+
+// isScalarParam tells a number, text or true/false from a list or a nested object, which a setting cannot be.
+func isScalarParam(v interface{}) bool {
+	switch v.(type) {
+	case map[string]interface{}, map[interface{}]interface{}, []interface{}:
+		return false
+	}
+
+	return true
 }
 
 // resolveEvaluator finds an evaluator by id or by name. It returns the id to send,
@@ -291,6 +304,11 @@ func resolveEvaluator(want string, all []playgroundEvaluator) (string, string) {
 
 	switch len(hits) {
 	case 1:
+		// The playground page greys these out: it does not show their scores yet.
+		if hits[0].Status == playgroundEvaluatorComingSoon {
+			return "", fmt.Sprintf("evaluator %q is coming soon: the playground does not show its scores yet", want)
+		}
+
 		return hits[0].ID, ""
 	case 0:
 		names := make([]string, 0, len(all))
@@ -357,6 +375,11 @@ func buildPlaygroundRunInput(cfg playgroundRunConfig, file string, providers []p
 	case datasetFile != "":
 		var found []string
 
+		// A relative path is read from the folder of the run file, so a run file and its dataset file can be moved together.
+		if !filepath.IsAbs(datasetFile) && file != "" && file != "-" {
+			datasetFile = filepath.Join(filepath.Dir(file), datasetFile)
+		}
+
 		dataset, found = readPlaygroundDatasetFile(datasetFile)
 		for _, f := range found {
 			add("datasetFile", "%s: %s", datasetFile, f)
@@ -390,15 +413,22 @@ func buildPlaygroundRunInput(cfg playgroundRunConfig, file string, providers []p
 		default:
 			var hit *playgroundProvider
 
-			for j := range providers {
-				if strings.EqualFold(providers[j].Name, name) {
-					hit = &providers[j]
+			var matches []string
 
-					break
+			for j := range providers {
+				if strings.EqualFold(providers[j].Name, name) || providers[j].ID == name {
+					matches = append(matches, providers[j].ID)
+
+					if hit == nil {
+						hit = &providers[j]
+					}
 				}
 			}
 
-			if hit == nil {
+			if len(matches) > 1 {
+				add(at+".model.provider", "%q matches %d providers (ids: %s): use the id of the one you mean", v.Model.Provider, len(matches), strings.Join(matches, ", "))
+				hit = nil
+			} else if hit == nil {
 				text := fmt.Sprintf("provider %q not found. %s", v.Model.Provider, providerHint(name, providerNames))
 				if c := closest(name, providerNames); c != "" {
 					text += fmt.Sprintf(". Did you mean %q?", c)
@@ -428,7 +458,16 @@ func buildPlaygroundRunInput(cfg playgroundRunConfig, file string, providers []p
 				continue
 			}
 
-			variation.ModelParams = append(variation.ModelParams, playgroundRunKV{Key: k, Value: paramString(v.Params[k])})
+			if !isScalarParam(v.Params[k]) {
+				add(at+".params."+k, "must be a number, text or true or false, not a list or an object")
+
+				continue
+			}
+
+			// A setting left blank is not sent, as the playground UI does (it drops empty values).
+			if value := paramString(v.Params[k]); value != "" {
+				variation.ModelParams = append(variation.ModelParams, playgroundRunKV{Key: k, Value: value})
+			}
 		}
 
 		if len(v.Messages) == 0 || len(v.Messages) > playgroundMaxBlocksPerVariant {
