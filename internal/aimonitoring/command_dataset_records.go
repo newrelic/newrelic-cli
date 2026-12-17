@@ -1,8 +1,6 @@
 package aimonitoring
 
 import (
-	"fmt"
-
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 
@@ -52,7 +50,7 @@ func getDatasetRecords(accountID int, datasetID string, versionID string, record
 	for range maxRecordPages {
 		page, err := client.NRClient.AIMonitoring.GetRecordsWithContext(utils.SignalCtx, accountID, datasetID, cursor, recordIDs, versionID)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get dataset records: %w", err)
+			return nil, apiError("failed to get dataset records", err)
 		}
 
 		records = append(records, page.Records...)

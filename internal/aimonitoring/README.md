@@ -24,6 +24,9 @@ export NEW_RELIC_ACCOUNT_ID="your-account-id"
   - `--name`, `--mode` (`TEXT` or `SINGLE_TURN`), `--file`, `--input-cols` — the dataset name, record mode, CSV file and the columns that make up each record's input (exactly one for `TEXT`; all required)
   - `--expected-col`, `--context-col` — the columns holding each record's expected output and context
   - `--description` — a description of the dataset's purpose
+- **`newrelic aimonitoring dataset create-json`** — create a dataset in the current account from a JSON file of records
+  - `--name`, `--mode` (`TEXT`, `SINGLE_TURN` or `MULTI_TURN`), `--file` — the dataset name, record mode and records file (all required)
+  - `--description` — a description of the dataset's purpose
 - **`newrelic aimonitoring dataset delete`** — permanently delete a dataset and all of its versions
   - `--id` — the dataset to delete (required)
   - `--yes` — skip the confirmation prompt
@@ -46,6 +49,7 @@ export NEW_RELIC_ACCOUNT_ID="your-account-id"
   - `--run-id` — the run to read (required)
   - `--output-file` — write the config to this JSON file instead of printing it
 - **`newrelic aimonitoring playground evaluators`** — list the evaluators a playground run can use (managed and custom)
+- **`newrelic aimonitoring model-provider list`** — list the model providers set up for AI Monitoring evaluations in the current account
 
 ## Command Reference
 
@@ -124,6 +128,29 @@ import it with two input columns:
 ```bash
 newrelic aimonitoring dataset create-csv --name "Support Questions" --mode SINGLE_TURN --file support.csv \
   --input-cols "user question,product" --expected-col answer --context-col docs
+```
+
+**Response:**
+
+```json
+{
+  "datasetId": "MTIzfEFJTXxEQVRBU0VUfDE",
+  "versionId": "MTIzfEFJTXxEQVRBU0VUX1ZFUlNJT058MQ"
+}
+```
+
+### `aimonitoring dataset create-json` - Create a dataset from a JSON file
+
+Creates a dataset scoped to the current account (`NEW_RELIC_ACCOUNT_ID` / `--accountId`). `--file` must contain a JSON array of records; each record needs an `input` and may have `expected`, `context` and `additionalFields` (an object). For `TEXT`, `input` is a string; for `SINGLE_TURN` and `MULTI_TURN` it is an array of turns, each an object of template variables. Unknown fields are rejected so typos fail before anything is sent.
+
+**Flags:** `--name`, `--mode`, `--file` (required), `--description` (optional).
+
+```json
+[{ "input": "What is New Relic?", "expected": "An observability platform" }]
+```
+
+```bash
+newrelic aimonitoring dataset create-json --name "My Dataset" --mode TEXT --file records.json
 ```
 
 **Response:**
@@ -375,6 +402,27 @@ newrelic aimonitoring playground evaluators
 ]
 ```
 
+### `aimonitoring model-provider list` - List AI Monitoring model providers
+
+Lists every `AI_PROVIDER_CONFIG` entity in the current account (`NEW_RELIC_ACCOUNT_ID` / `--accountId`), following `nextCursor` so every page is returned.
+
+```bash
+newrelic aimonitoring model-provider list --accountId 123
+```
+
+**Response:**
+
+```json
+[
+  {
+    "id": "MTIzfE5HRVB8QUlfUFJPVklERVJfQ09ORklHfDE",
+    "name": "OpenAI judge",
+    "description": "Judge model for support evals",
+    "enabled": true
+  }
+]
+```
+
 ### `aimonitoring events` - Query AI Monitoring telemetry
 
 Runs a NRQL `SELECT` against one of the NRDB event types reported for AI Monitoring, selected via `--type`:
@@ -420,6 +468,7 @@ internal/aimonitoring/
 ├── command_application.go           # application search command
 ├── command_dataset_search.go        # dataset search command
 ├── command_dataset_create_csv.go    # dataset create-csv command
+├── command_dataset_create_json.go   # dataset create-json command
 ├── command_dataset_delete.go        # dataset delete command
 ├── command_dataset_delete_version.go # dataset delete-version command
 ├── command_dataset_records.go       # dataset records command
@@ -430,6 +479,7 @@ internal/aimonitoring/
 ├── command_playground_history.go    # playground history command
 ├── command_playground_config.go     # playground config command
 ├── command_playground_evaluators.go  # playground evaluators command
+├── command_model_provider_list.go   # model-provider list command
 ├── playground_results.go            # results polling, completeness rules, blob decoding
 ├── playground_history.go            # history listing, filters, variants and variable names
 ├── playground_config.go             # stored run config -> run input, output file
@@ -440,6 +490,7 @@ internal/aimonitoring/
 ├── command_application_test.go
 ├── command_dataset_search_test.go
 ├── command_dataset_create_csv_test.go
+├── command_dataset_create_json_test.go
 ├── command_dataset_delete_test.go
 ├── command_dataset_delete_version_test.go
 ├── command_dataset_records_test.go
@@ -448,7 +499,8 @@ internal/aimonitoring/
 ├── playground_results_filter_test.go
 ├── playground_history_test.go
 ├── playground_config_test.go
-└── playground_evaluators_test.go
+├── playground_evaluators_test.go
+└── command_model_provider_list_test.go
 ```
 
 ## Additional Resources

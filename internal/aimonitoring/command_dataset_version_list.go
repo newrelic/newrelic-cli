@@ -2,7 +2,6 @@ package aimonitoring
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 	"time"
 
@@ -63,7 +62,7 @@ type datasetVersion struct {
 func listDatasetVersions(id string) ([]datasetVersion, error) {
 	allVersions, err := fetchAllEntities[*aimonitoring.EntityManagementAimDatasetVersionEntity](datasetVersionSearchQuery)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list dataset versions: %w", err)
+		return nil, apiError("failed to list dataset versions", err)
 	}
 
 	matched := make([]datasetVersion, 0, len(allVersions))

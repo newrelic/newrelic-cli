@@ -54,7 +54,7 @@ func deleteDatasetVersion(datasetID, versionID string, assumeYes bool) (*aimonit
 	input := aimonitoring.AimDatasetDeleteVersionInput{DatasetId: datasetID, VersionId: versionID}
 	result, err := client.NRClient.AIMonitoring.AimDatasetDeleteVersionWithContext(utils.SignalCtx, input)
 	if err != nil {
-		return nil, fmt.Errorf("failed to delete dataset version: %w", err)
+		return nil, apiError("failed to delete dataset version", err)
 	}
 
 	return result, nil
