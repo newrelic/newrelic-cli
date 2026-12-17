@@ -144,6 +144,62 @@ func readPlaygroundRunFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
+// playgroundNRQLFor runs NRQL queries against the account.
+func playgroundNRQLFor(accountID int) playgroundNRQLFunc {
+	return func(ctx context.Context, query string) ([]nrdb.NRDBResult, error) {
+		res, queryErr := client.NRClient.Nrdb.QueryWithContext(ctx, accountID, nrdb.NRQL(query))
+		if queryErr != nil {
+			return nil, queryErr
+		}
+
+		return res.Results, nil
+	}
+}
+
+// askPlaygroundRunInput asks the questions in the terminal and returns the run input. With dryRun the summary is
+// shown and nothing else is asked; otherwise the user chooses to run, save, edit or cancel.
+func askPlaygroundRunInput(ctx context.Context, graph playgroundGraphFunc, accountID int, dryRun bool) (playgroundRunInput, error) {
+	wiz := &playgroundWizard{graph: graph, accountID: accountID, prompt: terminalPrompter{}, out: os.Stderr, datasets: accountDatasets{accountID: accountID}}
+
+	// Optional: the models of earlier runs are offered when the model list cannot be read.
+	if uid, uerr := currentUserID(ctx); uerr == nil {
+		wiz.userID = uid
+		wiz.nrql = playgroundNRQLFor(accountID)
+	}
+
+	parsed, err := wiz.run(ctx)
+	if err != nil {
+		return parsed, err
+	}
+
+	if dryRun {
+		fmt.Fprint(os.Stderr, playgroundRunSummary(parsed))
+
+		return parsed, nil
+	}
+
+	return wiz.review(parsed)
+}
+
+// readPlaygroundRunInputFile reads a run file, in the friendly config shape or the service's own.
+func readPlaygroundRunInputFile(ctx context.Context, graph playgroundGraphFunc, accountID int, path string) (playgroundRunInput, error) {
+	data, err := readPlaygroundRunFile(path)
+	if err != nil {
+		return playgroundRunInput{}, fmt.Errorf("failed to read the run file: %w", err)
+	}
+
+	if isPlaygroundRunConfig(data) {
+		cfg, cfgErr := parsePlaygroundRunConfig(data)
+		if cfgErr != nil {
+			return playgroundRunInput{}, cfgErr
+		}
+
+		return loadPlaygroundRunInput(ctx, graph, accountID, path, cfg)
+	}
+
+	return parsePlaygroundRunFile(data)
+}
+
 // runPlaygroundRun returns what to print and the final state of the run (empty when it was not waited for).
 func runPlaygroundRun(ctx context.Context, path string, wait bool, timeout string, dryRun bool) (interface{}, string, error) {
 	timeoutDuration, err := parsePlaygroundTimeout(timeout)
@@ -158,50 +214,10 @@ func runPlaygroundRun(ctx context.Context, path string, wait bool, timeout strin
 
 	var parsed playgroundRunInput
 
-	interactive := path == ""
-
-	var data []byte
-
-	if !interactive {
-		data, err = readPlaygroundRunFile(path)
-		if err != nil {
-			return nil, "", fmt.Errorf("failed to read the run file: %w", err)
-		}
-	}
-
-	if interactive {
-		wiz := &playgroundWizard{graph: graph, accountID: accountID, prompt: terminalPrompter{}, out: os.Stderr, datasets: accountDatasets{accountID: accountID}}
-
-		// Optional: the models of earlier runs are offered when the model list cannot be read.
-		if uid, uerr := currentUserID(ctx); uerr == nil {
-			wiz.userID = uid
-			wiz.nrql = func(ctx context.Context, query string) ([]nrdb.NRDBResult, error) {
-				res, queryErr := client.NRClient.Nrdb.QueryWithContext(ctx, accountID, nrdb.NRQL(query))
-				if queryErr != nil {
-					return nil, queryErr
-				}
-
-				return res.Results, nil
-			}
-		}
-
-		parsed, err = wiz.run(ctx)
-		if err == nil {
-			if dryRun {
-				fmt.Fprint(os.Stderr, playgroundRunSummary(parsed))
-			} else {
-				parsed, err = wiz.review(parsed)
-			}
-		}
-	} else if isPlaygroundRunConfig(data) {
-		cfg, cfgErr := parsePlaygroundRunConfig(data)
-		if cfgErr != nil {
-			return nil, "", cfgErr
-		}
-
-		parsed, err = loadPlaygroundRunInput(ctx, graph, accountID, path, cfg)
+	if path == "" {
+		parsed, err = askPlaygroundRunInput(ctx, graph, accountID, dryRun)
 	} else {
-		parsed, err = parsePlaygroundRunFile(data)
+		parsed, err = readPlaygroundRunInputFile(ctx, graph, accountID, path)
 	}
 
 	if err != nil {
@@ -240,14 +256,7 @@ func runPlaygroundRun(ctx context.Context, path string, wait bool, timeout strin
 		return playgroundStartedRun{RunID: runID}, "", nil
 	}
 
-	nrql := func(ctx context.Context, query string) ([]nrdb.NRDBResult, error) {
-		res, queryErr := client.NRClient.Nrdb.QueryWithContext(ctx, accountID, nrdb.NRQL(query))
-		if queryErr != nil {
-			return nil, queryErr
-		}
-
-		return res.Results, nil
-	}
+	nrql := playgroundNRQLFor(accountID)
 
 	opts := playgroundPollOptions{wait: true, timeout: timeoutDuration, progress: os.Stderr}
 	fmt.Fprintf(os.Stderr, "started run %s\n", runID)

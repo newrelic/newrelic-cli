@@ -339,59 +339,14 @@ func resolveEvaluator(want string, all []playgroundEvaluator) (string, string) {
 // buildPlaygroundRunInput checks the config against the account's providers and
 // evaluators and turns it into the run input. It reports every problem found.
 func buildPlaygroundRunInput(cfg playgroundRunConfig, file string, providers []playgroundProvider, evaluators []playgroundEvaluator) (playgroundRunInput, error) {
-	var problems []playgroundConfigProblem
+	c := &runConfigBuilder{}
 
-	add := func(path, format string, args ...interface{}) {
-		problems = append(problems, playgroundConfigProblem{Path: path, Text: fmt.Sprintf(format, args...)})
-	}
+	c.checkLimits(cfg)
 
-	if cfg.SchemaVersion == nil || *cfg.SchemaVersion != playgroundRunConfigVersion {
-		add("schemaVersion", "must be %d", playgroundRunConfigVersion)
-	}
-
-	if len(cfg.Variants) == 0 {
-		add("variants", "needs at least one variant")
-	}
-
-	if len(cfg.Variants) > playgroundMaxVariants {
-		add("variants", "a run can have at most %d variants, the config has %d", playgroundMaxVariants, len(cfg.Variants))
-	}
-
-	if len(cfg.Inputs) > playgroundMaxInputs {
-		add("inputs", "a run can have at most %d inputs, the config has %d", playgroundMaxInputs, len(cfg.Inputs))
-	}
-
-	hasDataset := cfg.Dataset != nil || strings.TrimSpace(cfg.DatasetFile) != ""
-	datasetFile := strings.TrimSpace(cfg.DatasetFile)
-
-	var dataset *playgroundRunDataset
-
-	switch {
-	case cfg.Dataset != nil && datasetFile != "":
-		add("dataset", "use either dataset or datasetFile, not both")
-	case cfg.Dataset != nil:
-		var found []string
-
-		dataset, found = checkPlaygroundDataset(*cfg.Dataset)
-		for _, f := range found {
-			add("dataset", "%s", f)
-		}
-	case datasetFile != "":
-		var found []string
-
-		// A relative path is read from the folder of the run file, so a run file and its dataset file can be moved together.
-		if !filepath.IsAbs(datasetFile) && file != "" && file != "-" {
-			datasetFile = filepath.Join(filepath.Dir(file), datasetFile)
-		}
-
-		dataset, found = readPlaygroundDatasetFile(datasetFile)
-		for _, f := range found {
-			add("datasetFile", "%s: %s", datasetFile, f)
-		}
-	}
+	dataset, hasDataset := c.buildDataset(cfg, file)
 
 	if hasDataset && len(cfg.Inputs) > 0 {
-		add("inputs", "the config has both inputs and a dataset: the service would use only the inputs and ignore the dataset's rows, so keep one of them")
+		c.add("inputs", "the config has both inputs and a dataset: the service would use only the inputs and ignore the dataset's rows, so keep one of them")
 	}
 
 	providerNames := make([]string, len(providers))
@@ -400,7 +355,6 @@ func buildPlaygroundRunInput(cfg playgroundRunConfig, file string, providers []p
 	}
 
 	out := playgroundRunInput{Dataset: dataset}
-	used := map[string]bool{}
 
 	for i, v := range cfg.Variants {
 		at := fmt.Sprintf("variants[%d]", i)
@@ -411,128 +365,232 @@ func buildPlaygroundRunInput(cfg playgroundRunConfig, file string, providers []p
 			ModelParams: []playgroundRunKV{},
 		}
 
-		switch name := strings.TrimSpace(v.Model.Provider); {
-		case name == "":
-			add(at+".model.provider", "is required. %s", providerHint("", providerNames))
-		default:
-			var hit *playgroundProvider
-
-			// The id first, then the exact name, then the name in any case: the first of these that matches
-			// anything decides, and several matches at that step are refused, not guessed.
-			matches := matchProviders(providers, func(p playgroundProvider) bool { return p.ID == name })
-			if len(matches) == 0 {
-				matches = matchProviders(providers, func(p playgroundProvider) bool { return p.Name == name })
-			}
-
-			if len(matches) == 0 {
-				matches = matchProviders(providers, func(p playgroundProvider) bool { return strings.EqualFold(p.Name, name) })
-			}
-
-			if len(matches) == 1 {
-				hit = &matches[0]
-			}
-
-			if len(matches) > 1 {
-				ids := make([]string, len(matches))
-				for j, m := range matches {
-					ids[j] = m.ID
-				}
-
-				add(at+".model.provider", "%q matches %d providers (ids: %s): use the id of the one you mean", v.Model.Provider, len(matches), strings.Join(ids, ", "))
-			} else if hit == nil {
-				text := fmt.Sprintf("provider %q not found. %s", v.Model.Provider, providerHint(name, providerNames))
-				if c := closest(name, providerNames); c != "" {
-					text += fmt.Sprintf(". Did you mean %q?", c)
-				}
-
-				add(at+".model.provider", "%s", text)
-			} else {
-				variation.ProviderID = hit.ID
-			}
-		}
+		variation.ProviderID = c.resolveProvider(at, v.Model.Provider, providers, providerNames)
 
 		if variation.ModelID == "" {
-			add(at+".model.id", "is required")
+			c.add(at+".model.id", "is required")
 		}
 
-		keys := make([]string, 0, len(v.Params))
-		for k := range v.Params {
-			keys = append(keys, k)
-		}
-
-		sort.Strings(keys)
-
-		for _, k := range keys {
-			if strings.TrimSpace(k) == "" {
-				add(at+".params", "has a parameter with no name")
-
-				continue
-			}
-
-			if !isScalarParam(v.Params[k]) {
-				add(at+".params."+k, "must be a number, text or true or false, not a list or an object")
-
-				continue
-			}
-
-			// A setting left blank is not sent, as the playground UI does (it drops empty values).
-			if value := paramString(v.Params[k]); value != "" {
-				variation.ModelParams = append(variation.ModelParams, playgroundRunKV{Key: k, Value: value})
-			}
-		}
-
-		if len(v.Messages) == 0 || len(v.Messages) > playgroundMaxBlocksPerVariant {
-			add(at+".messages", "needs between 1 and %d messages, has %d", playgroundMaxBlocksPerVariant, len(v.Messages))
-		}
-
-		hasUser := false
-
-		for j, m := range v.Messages {
-			mat := fmt.Sprintf("%s.messages[%d]", at, j)
-			role := strings.ToUpper(strings.TrimSpace(m.Role))
-
-			if !playgroundMessageRoles[role] {
-				add(mat+".role", "%q is not a role: use system, user or assistant", m.Role)
-			}
-
-			if role == "USER" {
-				hasUser = true
-			}
-
-			if strings.TrimSpace(m.Content) == "" {
-				add(mat+".content", "is empty")
-			}
-
-			for _, match := range playgroundVariablePattern.FindAllStringSubmatch(m.Content, -1) {
-				used[match[1]] = true
-
-				// A dataset gives the values of the placeholders, so inputs are only checked without one.
-				if hasDataset && len(cfg.Inputs) == 0 {
-					continue
-				}
-
-				for k, in := range cfg.Inputs {
-					if _, ok := in.Values[match[1]]; !ok {
-						add(mat+".content", "uses {{%s}} but inputs[%d].values has no %q", match[1], k, match[1])
-					}
-				}
-
-				if len(cfg.Inputs) == 0 {
-					add(mat+".content", "uses {{%s}} but the config has no inputs or dataset", match[1])
-				}
-			}
-
-			variation.Messages = append(variation.Messages, playgroundRunMessage{Role: role, Content: m.Content})
-		}
-
-		if len(v.Messages) > 0 && !hasUser {
-			add(at+".messages", "needs at least one message with the role \"user\"")
-		}
+		variation.ModelParams = c.buildParams(at, v.Params)
+		variation.Messages = c.buildMessages(at, v, cfg, hasDataset)
 
 		out.Variations = append(out.Variations, variation)
 	}
 
-	for i, in := range cfg.Inputs {
+	out.Inputs = buildRunInputRows(cfg.Inputs)
+
+	for i, e := range cfg.Evaluators {
+		id, problem := resolveEvaluator(e, evaluators)
+		if problem != "" {
+			c.add(fmt.Sprintf("evaluators[%d]", i), "%s", problem)
+
+			continue
+		}
+
+		out.Evaluators = append(out.Evaluators, id)
+	}
+
+	if len(c.problems) > 0 {
+		return playgroundRunInput{}, &playgroundConfigError{File: file, Problems: c.problems}
+	}
+
+	return out, nil
+}
+
+// runConfigBuilder collects what is wrong with a run config, so that all of it is reported at once.
+type runConfigBuilder struct {
+	problems []playgroundConfigProblem
+}
+
+func (c *runConfigBuilder) add(path, format string, args ...interface{}) {
+	c.problems = append(c.problems, playgroundConfigProblem{Path: path, Text: fmt.Sprintf(format, args...)})
+}
+
+func (c *runConfigBuilder) checkLimits(cfg playgroundRunConfig) {
+	if cfg.SchemaVersion == nil || *cfg.SchemaVersion != playgroundRunConfigVersion {
+		c.add("schemaVersion", "must be %d", playgroundRunConfigVersion)
+	}
+
+	if len(cfg.Variants) == 0 {
+		c.add("variants", "needs at least one variant")
+	}
+
+	if len(cfg.Variants) > playgroundMaxVariants {
+		c.add("variants", "a run can have at most %d variants, the config has %d", playgroundMaxVariants, len(cfg.Variants))
+	}
+
+	if len(cfg.Inputs) > playgroundMaxInputs {
+		c.add("inputs", "a run can have at most %d inputs, the config has %d", playgroundMaxInputs, len(cfg.Inputs))
+	}
+}
+
+// buildDataset reads the dataset of the config, from the config itself or from its datasetFile. The second value
+// says whether the config names a dataset at all.
+func (c *runConfigBuilder) buildDataset(cfg playgroundRunConfig, file string) (*playgroundRunDataset, bool) {
+	datasetFile := strings.TrimSpace(cfg.DatasetFile)
+	hasDataset := cfg.Dataset != nil || datasetFile != ""
+
+	var (
+		dataset *playgroundRunDataset
+		found   []string
+	)
+
+	switch {
+	case cfg.Dataset != nil && datasetFile != "":
+		c.add("dataset", "use either dataset or datasetFile, not both")
+	case cfg.Dataset != nil:
+		dataset, found = checkPlaygroundDataset(*cfg.Dataset)
+		for _, f := range found {
+			c.add("dataset", "%s", f)
+		}
+	case datasetFile != "":
+		// A relative path is read from the folder of the run file, so a run file and its dataset file can be moved together.
+		if !filepath.IsAbs(datasetFile) && file != "" && file != "-" {
+			datasetFile = filepath.Join(filepath.Dir(file), datasetFile)
+		}
+
+		dataset, found = readPlaygroundDatasetFile(datasetFile)
+		for _, f := range found {
+			c.add("datasetFile", "%s: %s", datasetFile, f)
+		}
+	}
+
+	return dataset, hasDataset
+}
+
+// resolveProvider finds the id of the provider a variant names. The id first, then the exact name, then the name in
+// any case: the first of these that matches anything decides, and several matches at that step are refused, not
+// guessed. It returns "" when there is a problem, which is added.
+func (c *runConfigBuilder) resolveProvider(at, given string, providers []playgroundProvider, providerNames []string) string {
+	name := strings.TrimSpace(given)
+	if name == "" {
+		c.add(at+".model.provider", "is required. %s", providerHint("", providerNames))
+
+		return ""
+	}
+
+	matches := matchProviders(providers, func(p playgroundProvider) bool { return p.ID == name })
+	if len(matches) == 0 {
+		matches = matchProviders(providers, func(p playgroundProvider) bool { return p.Name == name })
+	}
+
+	if len(matches) == 0 {
+		matches = matchProviders(providers, func(p playgroundProvider) bool { return strings.EqualFold(p.Name, name) })
+	}
+
+	switch len(matches) {
+	case 1:
+		return matches[0].ID
+	case 0:
+		text := fmt.Sprintf("provider %q not found. %s", given, providerHint(name, providerNames))
+		if closeName := closest(name, providerNames); closeName != "" {
+			text += fmt.Sprintf(". Did you mean %q?", closeName)
+		}
+
+		c.add(at+".model.provider", "%s", text)
+	default:
+		ids := make([]string, len(matches))
+		for j, m := range matches {
+			ids[j] = m.ID
+		}
+
+		c.add(at+".model.provider", "%q matches %d providers (ids: %s): use the id of the one you mean", given, len(matches), strings.Join(ids, ", "))
+	}
+
+	return ""
+}
+
+// buildParams turns the params of a variant into the settings to send. A setting left blank is not sent, as the
+// playground UI does (it drops empty values).
+func (c *runConfigBuilder) buildParams(at string, params map[string]interface{}) []playgroundRunKV {
+	out := []playgroundRunKV{}
+
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		keys = append(keys, k)
+	}
+
+	sort.Strings(keys)
+
+	for _, k := range keys {
+		if strings.TrimSpace(k) == "" {
+			c.add(at+".params", "has a parameter with no name")
+
+			continue
+		}
+
+		if !isScalarParam(params[k]) {
+			c.add(at+".params."+k, "must be a number, text or true or false, not a list or an object")
+
+			continue
+		}
+
+		if value := paramString(params[k]); value != "" {
+			out = append(out, playgroundRunKV{Key: k, Value: value})
+		}
+	}
+
+	return out
+}
+
+// buildMessages checks and converts the messages of a variant, including that every {{placeholder}} has a value.
+func (c *runConfigBuilder) buildMessages(at string, v playgroundConfigVariant, cfg playgroundRunConfig, hasDataset bool) []playgroundRunMessage {
+	var out []playgroundRunMessage
+
+	if len(v.Messages) == 0 || len(v.Messages) > playgroundMaxBlocksPerVariant {
+		c.add(at+".messages", "needs between 1 and %d messages, has %d", playgroundMaxBlocksPerVariant, len(v.Messages))
+	}
+
+	hasUser := false
+
+	for j, m := range v.Messages {
+		mat := fmt.Sprintf("%s.messages[%d]", at, j)
+		role := strings.ToUpper(strings.TrimSpace(m.Role))
+
+		if !playgroundMessageRoles[role] {
+			c.add(mat+".role", "%q is not a role: use system, user or assistant", m.Role)
+		}
+
+		if role == "USER" {
+			hasUser = true
+		}
+
+		if strings.TrimSpace(m.Content) == "" {
+			c.add(mat+".content", "is empty")
+		}
+
+		for _, match := range playgroundVariablePattern.FindAllStringSubmatch(m.Content, -1) {
+			// A dataset gives the values of the placeholders, so inputs are only checked without one.
+			if hasDataset && len(cfg.Inputs) == 0 {
+				continue
+			}
+
+			for k, in := range cfg.Inputs {
+				if _, ok := in.Values[match[1]]; !ok {
+					c.add(mat+".content", "uses {{%s}} but inputs[%d].values has no %q", match[1], k, match[1])
+				}
+			}
+
+			if len(cfg.Inputs) == 0 {
+				c.add(mat+".content", "uses {{%s}} but the config has no inputs or dataset", match[1])
+			}
+		}
+
+		out = append(out, playgroundRunMessage{Role: role, Content: m.Content})
+	}
+
+	if len(v.Messages) > 0 && !hasUser {
+		c.add(at+".messages", "needs at least one message with the role \"user\"")
+	}
+
+	return out
+}
+
+// buildRunInputRows converts the inputs of the config, with the values of each in a fixed order.
+func buildRunInputRows(inputs []playgroundConfigInput) []playgroundRunInputRow {
+	var out []playgroundRunInputRow
+
+	for i, in := range inputs {
 		row := playgroundRunInputRow{InputID: fmt.Sprintf("input_%d", i+1), ExpectedOutput: in.ExpectedOutput, Context: in.Context, Values: []playgroundRunVariable{}}
 
 		names := make([]string, 0, len(in.Values))
@@ -546,25 +604,10 @@ func buildPlaygroundRunInput(cfg playgroundRunConfig, file string, providers []p
 			row.Values = append(row.Values, playgroundRunVariable{Name: k, Value: in.Values[k]})
 		}
 
-		out.Inputs = append(out.Inputs, row)
+		out = append(out, row)
 	}
 
-	for i, e := range cfg.Evaluators {
-		id, problem := resolveEvaluator(e, evaluators)
-		if problem != "" {
-			add(fmt.Sprintf("evaluators[%d]", i), "%s", problem)
-
-			continue
-		}
-
-		out.Evaluators = append(out.Evaluators, id)
-	}
-
-	if len(problems) > 0 {
-		return playgroundRunInput{}, &playgroundConfigError{File: file, Problems: problems}
-	}
-
-	return out, nil
+	return out
 }
 
 // loadPlaygroundRunInput reads the providers and evaluators of the account and builds the run input from a config.

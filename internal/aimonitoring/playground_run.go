@@ -191,64 +191,12 @@ func validatePlaygroundRunInput(in playgroundRunInput) error {
 	usesPlaceholders := false
 
 	for i, v := range in.Variations {
-		where := fmt.Sprintf("variation %d (%s)", i+1, v.VariationID)
-
-		if ids[v.VariationID] {
-			return fmt.Errorf("%s: the variationId is used twice", where)
+		uses, err := validateRunVariation(i, v, ids)
+		if err != nil {
+			return err
 		}
 
-		ids[v.VariationID] = true
-
-		if v.ProviderID == "" {
-			return fmt.Errorf("%s: providerId is required", where)
-		}
-
-		if v.ModelID == "" {
-			return fmt.Errorf("%s: modelId is required", where)
-		}
-
-		if utf16Len(v.LabelName) > playgroundMaxVariantLabelChars {
-			return fmt.Errorf("%s: labelName is longer than %d characters", where, playgroundMaxVariantLabelChars)
-		}
-
-		if len(v.Messages) == 0 || len(v.Messages) > playgroundMaxBlocksPerVariant {
-			return fmt.Errorf("%s: needs between 1 and %d messages, has %d", where, playgroundMaxBlocksPerVariant, len(v.Messages))
-		}
-
-		hasUser := false
-
-		for j, m := range v.Messages {
-			if !playgroundMessageRoles[m.Role] {
-				return fmt.Errorf("%s: message %d has the role %q, use SYSTEM, USER or ASSISTANT", where, j+1, m.Role)
-			}
-
-			if m.Role == "USER" {
-				hasUser = true
-			}
-
-			if strings.TrimSpace(m.Content) == "" {
-				return fmt.Errorf("%s: message %d is empty", where, j+1)
-			}
-
-			n := utf16Len(m.Content)
-			if n > playgroundMaxBlockChars {
-				return fmt.Errorf("%s: message %d is longer than %d characters", where, j+1, playgroundMaxBlockChars)
-			}
-
-			if playgroundVariablePattern.MatchString(m.Content) {
-				usesPlaceholders = true
-			}
-		}
-
-		if !hasUser {
-			return fmt.Errorf("%s: needs at least one USER message", where)
-		}
-
-		for _, p := range v.ModelParams {
-			if strings.TrimSpace(p.Key) == "" {
-				return fmt.Errorf("%s: a modelParams entry has no key", where)
-			}
-		}
+		usesPlaceholders = usesPlaceholders || uses
 	}
 
 	inputIDs := map[string]bool{}
@@ -276,23 +224,105 @@ func validatePlaygroundRunInput(in playgroundRunInput) error {
 		return errors.New("the messages use {{placeholders}} but the file has no inputs or dataset to fill them")
 	}
 
-	// The service leaves a placeholder as it is in the prompt when a row has no value for it.
-	if len(in.Inputs) > 0 {
-		for name := range promptVariableSet(in.Variations) {
-			for _, row := range in.Inputs {
-				found := false
+	return validateRunInputCoverage(in)
+}
 
-				for _, v := range row.Values {
-					if v.Name == name {
-						found = true
+// validateRunVariation checks one variation and says whether any of its messages uses a {{placeholder}}.
+// ids holds the variation ids seen so far.
+func validateRunVariation(i int, v playgroundRunVariation, ids map[string]bool) (bool, error) {
+	where := fmt.Sprintf("variation %d (%s)", i+1, v.VariationID)
 
-						break
-					}
+	if ids[v.VariationID] {
+		return false, fmt.Errorf("%s: the variationId is used twice", where)
+	}
+
+	ids[v.VariationID] = true
+
+	if v.ProviderID == "" {
+		return false, fmt.Errorf("%s: providerId is required", where)
+	}
+
+	if v.ModelID == "" {
+		return false, fmt.Errorf("%s: modelId is required", where)
+	}
+
+	if utf16Len(v.LabelName) > playgroundMaxVariantLabelChars {
+		return false, fmt.Errorf("%s: labelName is longer than %d characters", where, playgroundMaxVariantLabelChars)
+	}
+
+	if len(v.Messages) == 0 || len(v.Messages) > playgroundMaxBlocksPerVariant {
+		return false, fmt.Errorf("%s: needs between 1 and %d messages, has %d", where, playgroundMaxBlocksPerVariant, len(v.Messages))
+	}
+
+	uses, err := validateRunMessages(where, v.Messages)
+	if err != nil {
+		return false, err
+	}
+
+	for _, p := range v.ModelParams {
+		if strings.TrimSpace(p.Key) == "" {
+			return false, fmt.Errorf("%s: a modelParams entry has no key", where)
+		}
+	}
+
+	return uses, nil
+}
+
+// validateRunMessages checks the messages of one variation and says whether any uses a {{placeholder}}.
+func validateRunMessages(where string, messages []playgroundRunMessage) (bool, error) {
+	hasUser := false
+	uses := false
+
+	for j, m := range messages {
+		if !playgroundMessageRoles[m.Role] {
+			return false, fmt.Errorf("%s: message %d has the role %q, use SYSTEM, USER or ASSISTANT", where, j+1, m.Role)
+		}
+
+		if m.Role == "USER" {
+			hasUser = true
+		}
+
+		if strings.TrimSpace(m.Content) == "" {
+			return false, fmt.Errorf("%s: message %d is empty", where, j+1)
+		}
+
+		if utf16Len(m.Content) > playgroundMaxBlockChars {
+			return false, fmt.Errorf("%s: message %d is longer than %d characters", where, j+1, playgroundMaxBlockChars)
+		}
+
+		if playgroundVariablePattern.MatchString(m.Content) {
+			uses = true
+		}
+	}
+
+	if !hasUser {
+		return false, fmt.Errorf("%s: needs at least one USER message", where)
+	}
+
+	return uses, nil
+}
+
+// validateRunInputCoverage checks that every input has a value for every {{placeholder}} the messages use. The
+// service leaves a placeholder as it is in the prompt when a row has no value for it.
+func validateRunInputCoverage(in playgroundRunInput) error {
+	if len(in.Inputs) == 0 {
+		return nil
+	}
+
+	for name := range promptVariableSet(in.Variations) {
+		for _, row := range in.Inputs {
+			found := false
+
+			for _, v := range row.Values {
+				if v.Name == name {
+					found = true
+
+					break
 				}
+			}
 
-				if !found {
-					return fmt.Errorf("a message uses {{%s}} but input %q has no value for it", name, row.InputID)
-				}
+			if !found {
+				return fmt.Errorf("a message uses {{%s}} but input %q has no value for it", name, row.InputID)
 			}
 		}
 	}

@@ -270,47 +270,9 @@ func markDeprecatedCustomEvaluators(ctx context.Context, graph playgroundGraphFu
 		return custom
 	}
 
-	type judge struct {
-		model, providerType string
-		unfinished          bool
-	}
-
-	judges := map[string]judge{}
-
-	var cursor interface{}
-
-	for page := 0; page < maxEntitySearchPages; page++ {
-		var resp playgroundCustomEvaluatorDetailsResponse
-
-		if err := graph(ctx, playgroundCustomEvaluatorDetailsQuery, map[string]interface{}{"cursor": cursor}, &resp); err != nil {
-			return custom
-		}
-
-		search := resp.Actor.EntityManagement.EntitySearch
-
-		for _, e := range search.Entities {
-			j := judge{}
-
-			if step := strings.TrimSpace(string(e.LastCompletedStep)); step != "" && step != "null" {
-				j.unfinished = true
-			}
-
-			if e.ModelConfig != nil {
-				j.model = e.ModelConfig.Model
-			}
-
-			if e.ProviderConfig != nil {
-				j.providerType = e.ProviderConfig.ProviderType
-			}
-
-			judges[e.ID] = j
-		}
-
-		if search.NextCursor == "" {
-			break
-		}
-
-		cursor = search.NextCursor
+	judges, ok := readCustomEvaluatorJudges(ctx, graph)
+	if !ok {
+		return custom
 	}
 
 	available := map[string]map[string]bool{} // provider type -> model ids; nil when the list cannot be read
@@ -355,4 +317,54 @@ func markDeprecatedCustomEvaluators(ctx context.Context, graph playgroundGraphFu
 	}
 
 	return out
+}
+
+// customEvaluatorJudge is the model a custom evaluator judges with, and whether its setup was finished.
+type customEvaluatorJudge struct {
+	model, providerType string
+	unfinished          bool
+}
+
+// readCustomEvaluatorJudges reads the judge model of every custom evaluator. It returns false when the API key
+// cannot read those fields.
+func readCustomEvaluatorJudges(ctx context.Context, graph playgroundGraphFunc) (map[string]customEvaluatorJudge, bool) {
+	judges := map[string]customEvaluatorJudge{}
+
+	var cursor interface{}
+
+	for page := 0; page < maxEntitySearchPages; page++ {
+		var resp playgroundCustomEvaluatorDetailsResponse
+
+		if err := graph(ctx, playgroundCustomEvaluatorDetailsQuery, map[string]interface{}{"cursor": cursor}, &resp); err != nil {
+			return nil, false
+		}
+
+		search := resp.Actor.EntityManagement.EntitySearch
+
+		for _, e := range search.Entities {
+			j := customEvaluatorJudge{}
+
+			if step := strings.TrimSpace(string(e.LastCompletedStep)); step != "" && step != "null" {
+				j.unfinished = true
+			}
+
+			if e.ModelConfig != nil {
+				j.model = e.ModelConfig.Model
+			}
+
+			if e.ProviderConfig != nil {
+				j.providerType = e.ProviderConfig.ProviderType
+			}
+
+			judges[e.ID] = j
+		}
+
+		if search.NextCursor == "" {
+			break
+		}
+
+		cursor = search.NextCursor
+	}
+
+	return judges, true
 }

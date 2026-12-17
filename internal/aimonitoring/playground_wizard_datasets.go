@@ -508,6 +508,11 @@ func (w *playgroundWizard) pickDataset() (*playgroundDatasetPick, error) {
 		w.say("Showing the first %d of %d records.", len(records), *version.RecordCount)
 	}
 
+	return w.pickRows(chosen, version, records)
+}
+
+// pickRows asks which records of the version to run (1 to 5) and returns the pick.
+func (w *playgroundWizard) pickRows(chosen dataset, version datasetVersion, records []playgroundDatasetRecord) (*playgroundDatasetPick, error) {
 	rlabels := make([]string, len(records))
 	for i, r := range records {
 		rlabels[i] = recordLabel(i, r)
