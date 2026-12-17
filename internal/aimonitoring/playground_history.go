@@ -414,6 +414,53 @@ func fetchHistoryConfig(ctx context.Context, nrql playgroundNRQLFunc, c playgrou
 	return cfg, true, nil
 }
 
+// fillHistoryStatuses sets the status of every run of the chunk. A failed read leaves the status unknown.
+func fillHistoryStatuses(ctx context.Context, nrql playgroundNRQLFunc, chunk []playgroundHistoryCandidate, ids []string, sinceSec int64, details map[string]playgroundHistoryDetails, opts playgroundHistoryOptions) error {
+	statuses, err := fetchHistoryStatuses(ctx, nrql, ids, sinceSec)
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case err != nil:
+		opts.progressf("warning: could not read the run statuses: %v", err)
+	default:
+		for _, c := range chunk {
+			d := details[c.runID]
+			d.status = statuses[c.runID]
+			if d.status == "" {
+				d.status = "PENDING" // the start event exists, nothing newer yet
+			}
+			details[c.runID] = d
+		}
+	}
+
+	return nil
+}
+
+// fillHistoryEvaluators sets the evaluators of every run of the chunk. A failed read is only an error when
+// --evaluator needs them.
+func fillHistoryEvaluators(ctx context.Context, nrql playgroundNRQLFunc, chunk []playgroundHistoryCandidate, ids []string, sinceSec int64, details map[string]playgroundHistoryDetails, opts playgroundHistoryOptions) error {
+	evaluators, err := fetchHistoryEvaluators(ctx, nrql, ids, sinceSec)
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case err != nil && len(opts.evaluators) > 0:
+		return fmt.Errorf("could not read the evaluators needed for --evaluator: %w", err)
+	case err != nil:
+		opts.progressf("warning: could not read the evaluators: %v", err)
+	default:
+		for _, c := range chunk {
+			d := details[c.runID]
+			d.rawEvaluator = evaluators[c.runID]
+			for _, raw := range d.rawEvaluator {
+				d.evaluators = append(d.evaluators, playgroundEvaluatorLabel(raw))
+			}
+			details[c.runID] = d
+		}
+	}
+
+	return nil
+}
+
 // enrichHistoryChunk reads status, evaluators and the config of every run in
 // the chunk. Failures leave the fields empty and are reported on stderr; the
 // evaluator query failing while --evaluator is used is an error, because the
@@ -434,40 +481,12 @@ func enrichHistoryChunk(ctx context.Context, nrql playgroundNRQLFunc, chunk []pl
 		details[c.runID] = playgroundHistoryDetails{status: playgroundHistoryStatusUnknown}
 	}
 
-	statuses, err := fetchHistoryStatuses(ctx, nrql, ids, sinceSec)
-	switch {
-	case ctx.Err() != nil:
-		return nil, ctx.Err()
-	case err != nil:
-		opts.progressf("warning: could not read the run statuses: %v", err)
-	default:
-		for _, c := range chunk {
-			d := details[c.runID]
-			d.status = statuses[c.runID]
-			if d.status == "" {
-				d.status = "PENDING" // the start event exists, nothing newer yet
-			}
-			details[c.runID] = d
-		}
+	if err := fillHistoryStatuses(ctx, nrql, chunk, ids, sinceSec, details, opts); err != nil {
+		return nil, err
 	}
 
-	evaluators, err := fetchHistoryEvaluators(ctx, nrql, ids, sinceSec)
-	switch {
-	case ctx.Err() != nil:
-		return nil, ctx.Err()
-	case err != nil && len(opts.evaluators) > 0:
-		return nil, fmt.Errorf("could not read the evaluators needed for --evaluator: %w", err)
-	case err != nil:
-		opts.progressf("warning: could not read the evaluators: %v", err)
-	default:
-		for _, c := range chunk {
-			d := details[c.runID]
-			d.rawEvaluator = evaluators[c.runID]
-			for _, raw := range d.rawEvaluator {
-				d.evaluators = append(d.evaluators, playgroundEvaluatorLabel(raw))
-			}
-			details[c.runID] = d
-		}
+	if err := fillHistoryEvaluators(ctx, nrql, chunk, ids, sinceSec, details, opts); err != nil {
+		return nil, err
 	}
 
 	var (

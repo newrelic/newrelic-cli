@@ -522,63 +522,12 @@ func assessPlaygroundRun(meta playgroundRunMeta, snap playgroundSnapshot, timedO
 	allDone := true
 
 	for _, v := range meta.variants {
-		// A variation dropped before running has one failed completion and no input id.
-		var dropped nrdb.NRDBResult
-		for _, c := range snap.completions {
-			if rowString(c, "variation_id") == v.id && rowString(c, "input_id") == "" && rowString(c, "status") == playgroundStatusFailed {
-				dropped = c
-				break
-			}
-		}
+		dropped := droppedCompletion(snap, v.id)
 
 		for _, slot := range slots {
-			entry := playgroundResult{VariationID: v.id, Label: v.label, Model: v.model, InputID: slot.id}
-
-			row := dropped
-			if row == nil && !slot.pending {
-				for _, c := range snap.completions {
-					if rowString(c, "variation_id") == v.id && rowString(c, "input_id") == slot.id {
-						row = c
-						break
-					}
-				}
-			}
-
-			if row == nil {
-				entry.Status = playgroundStatusPending
-				if timedOut {
-					entry.Status = playgroundStatusMissing
-				}
+			entry, done := assessPlaygroundSlot(meta, snap, v, slot, dropped, timedOut)
+			if !done {
 				allDone = false
-				results = append(results, entry)
-
-				continue
-			}
-
-			if rowString(row, "status") != playgroundStatusSuccess {
-				entry.Status = playgroundStatusFailed
-				entry.Error = rowString(row, "error")
-				results = append(results, entry)
-
-				continue
-			}
-
-			entry.Status = playgroundStatusSuccess
-			fillCompletion(&entry, row, snap.overflow)
-
-			var mine []nrdb.NRDBResult
-			for _, e := range snap.evaluations {
-				if rowString(e, "variation_id") == v.id && rowString(e, "input_id") == slot.id {
-					mine = append(mine, e)
-				}
-			}
-			for _, evaluatorID := range meta.evaluators {
-				hit, found := matchEvaluation(evaluatorID, mine)
-				ev := buildEvaluation(evaluatorID, hit, found, timedOut)
-				if !resolvedStatus(ev.Status) {
-					allDone = false
-				}
-				entry.Evaluations = append(entry.Evaluations, ev)
 			}
 
 			results = append(results, entry)
@@ -589,24 +538,100 @@ func assessPlaygroundRun(meta playgroundRunMeta, snap playgroundSnapshot, timedO
 	if out.RunStatus == "" {
 		out.RunStatus = "PENDING"
 	}
+
 	if snap.startedAt != nil {
 		out.StartedAt = time.UnixMilli(int64(*snap.startedAt)).UTC().Format(time.RFC3339)
 	}
 
-	runFinished := snap.runStatus == "SUCCESS" || snap.runStatus == "FAILED"
-
-	switch {
-	case snap.runStatus == "FAILED":
-		out.State = playgroundStateFailed
-	case allDone && runFinished:
-		out.State = playgroundStateComplete
-	case timedOut:
-		out.State = playgroundStateTimedOut
-	default:
-		out.State = playgroundStateRunning
-	}
+	out.State = playgroundRunState(snap.runStatus, allDone, timedOut)
 
 	return out
+}
+
+// droppedCompletion is the failed completion of a variation that was dropped before running: it has no input id.
+func droppedCompletion(snap playgroundSnapshot, variationID string) nrdb.NRDBResult {
+	for _, c := range snap.completions {
+		if rowString(c, "variation_id") == variationID && rowString(c, "input_id") == "" && rowString(c, "status") == playgroundStatusFailed {
+			return c
+		}
+	}
+
+	return nil
+}
+
+// assessPlaygroundSlot builds the entry of one variation x input pair. done is false while the completion or
+// one of its evaluations has not resolved.
+func assessPlaygroundSlot(meta playgroundRunMeta, snap playgroundSnapshot, v playgroundVariantMeta, slot inputSlot, dropped nrdb.NRDBResult, timedOut bool) (playgroundResult, bool) {
+	entry := playgroundResult{VariationID: v.id, Label: v.label, Model: v.model, InputID: slot.id}
+
+	row := dropped
+	if row == nil && !slot.pending {
+		for _, c := range snap.completions {
+			if rowString(c, "variation_id") == v.id && rowString(c, "input_id") == slot.id {
+				row = c
+
+				break
+			}
+		}
+	}
+
+	if row == nil {
+		entry.Status = playgroundStatusPending
+		if timedOut {
+			entry.Status = playgroundStatusMissing
+		}
+
+		return entry, false
+	}
+
+	if rowString(row, "status") != playgroundStatusSuccess {
+		entry.Status = playgroundStatusFailed
+		entry.Error = rowString(row, "error")
+
+		return entry, true
+	}
+
+	entry.Status = playgroundStatusSuccess
+	fillCompletion(&entry, row, snap.overflow)
+
+	var mine []nrdb.NRDBResult
+
+	for _, e := range snap.evaluations {
+		if rowString(e, "variation_id") == v.id && rowString(e, "input_id") == slot.id {
+			mine = append(mine, e)
+		}
+	}
+
+	done := true
+
+	for _, evaluatorID := range meta.evaluators {
+		hit, found := matchEvaluation(evaluatorID, mine)
+
+		ev := buildEvaluation(evaluatorID, hit, found, timedOut)
+		if !resolvedStatus(ev.Status) {
+			done = false
+		}
+
+		entry.Evaluations = append(entry.Evaluations, ev)
+	}
+
+	return entry, done
+}
+
+// playgroundRunState decides the state of the run from its status and whether everything has resolved.
+func playgroundRunState(runStatus string, allDone, timedOut bool) string {
+	runFinished := runStatus == "SUCCESS" || runStatus == "FAILED"
+
+	switch {
+	case runStatus == "FAILED":
+		return playgroundStateFailed
+	case allDone && runFinished:
+		return playgroundStateComplete
+	case timedOut:
+		return playgroundStateTimedOut
+	default:
+		return playgroundStateRunning
+	}
 }
 
 func fillCompletion(entry *playgroundResult, row nrdb.NRDBResult, overflow map[string]string) {
