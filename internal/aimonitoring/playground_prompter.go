@@ -2,6 +2,7 @@ package aimonitoring
 
 import (
 	"errors"
+	"strings"
 
 	survey "github.com/AlecAivazis/survey/v2"
 	"github.com/AlecAivazis/survey/v2/terminal"
@@ -61,8 +62,24 @@ func (terminalPrompter) MultiSelect(message string, options []string, min, max i
 	return picked, answer(err)
 }
 
+// confirmHint is what follows a yes/no question. The prompt library marks the default by the case of a
+// letter, "(y/N)", which reads as if the two answers were different things; both letters are written the
+// same way here and the default is said in words.
+func confirmHint(def bool) string {
+	if def {
+		return "(y/n, Enter for yes)"
+	}
+
+	return "(y/n, Enter for no)"
+}
+
 func (terminalPrompter) Confirm(message string, def bool) (bool, error) {
 	var out bool
+
+	original := survey.ConfirmQuestionTemplate
+	defer func() { survey.ConfirmQuestionTemplate = original }()
+
+	survey.ConfirmQuestionTemplate = strings.Replace(original, "{{if .Default}}(Y/n) {{else}}(y/N) {{end}}", confirmHint(def)+" ", 1)
 
 	err := survey.AskOne(&survey.Confirm{Message: message, Default: def}, &out)
 

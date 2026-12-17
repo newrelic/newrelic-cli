@@ -559,3 +559,8 @@ func TestListPastModelsForProvider(t *testing.T) {
 		{ModelID: "gpt-4o-mini"},
 	}, got, "each model once, newest first, only for this provider")
 }
+
+func TestConfirmHintWritesBothLettersTheSameWay(t *testing.T) {
+	assert.Equal(t, "(y/n, Enter for no)", confirmHint(false))
+	assert.Equal(t, "(y/n, Enter for yes)", confirmHint(true))
+}
