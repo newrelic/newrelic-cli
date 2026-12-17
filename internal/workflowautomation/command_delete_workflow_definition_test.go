@@ -1,0 +1,19 @@
+//go:build unit
+
+package workflowautomation
+
+import (
+	"testing"
+
+	"github.com/newrelic/newrelic-cli/internal/testcobra"
+	"github.com/stretchr/testify/assert"
+)
+
+func TestDelete(t *testing.T) {
+	command := CmdDelete
+
+	assert.Equal(t, "delete", command.Name())
+	assert.True(t, command.HasFlags())
+	testcobra.CheckCobraMetadata(t, command)
+	testcobra.CheckCobraRequiredFlags(t, command, []string{"name", "id"})
+}
