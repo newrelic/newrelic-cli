@@ -586,6 +586,58 @@ func TestPromptRulesAndOptionalSystemPrompt(t *testing.T) {
 	assert.Contains(t, out.String(), "longer than 40000")
 }
 
+func TestAPromptOverTheLimitIsRefusedWhicheverWayItIsGiven(t *testing.T) {
+	over := strings.Repeat("a", playgroundMaxBlockChars+1)
+	exact := strings.Repeat("b", playgroundMaxBlockChars)
+
+	path := filepath.Join(t.TempDir(), "long.txt")
+	require.NoError(t, os.WriteFile(path, []byte(over), 0o600))
+
+	okPath := filepath.Join(t.TempDir(), "exact.txt")
+	require.NoError(t, os.WriteFile(okPath, []byte(exact), 0o600))
+
+	t.Run("from a file", func(t *testing.T) {
+		w, p, out := promptWizard(t, []step{in("User prompt", "@file:"+path), in("User prompt", "short")})
+
+		got, err := w.askPrompt("User prompt", "user prompt", "", true)
+		require.NoError(t, err)
+		assert.Equal(t, "short", got, "asked again after the refusal")
+		assert.Empty(t, p.steps)
+		assert.Contains(t, out.String(), "The user prompt is longer than 40000 characters.")
+	})
+
+	t.Run("from the editor", func(t *testing.T) {
+		w, _, out := promptWizard(t, []step{in("System prompt", "@editor"), {"editor", "Write the system prompt", over, nil}, in("System prompt", "short")})
+
+		got, err := w.askPrompt("System prompt", "system prompt", "", false)
+		require.NoError(t, err)
+		assert.Equal(t, "short", got)
+		assert.Contains(t, out.String(), "The system prompt is longer than 40000 characters.")
+	})
+
+	t.Run("exactly 40000 is allowed, from a file or the editor", func(t *testing.T) {
+		w, _, out := promptWizard(t, []step{in("User prompt", "@file:"+okPath)})
+		got, err := w.askPrompt("User prompt", "user prompt", "", true)
+		require.NoError(t, err)
+		assert.Equal(t, exact, got)
+		assert.NotContains(t, out.String(), "longer than")
+
+		w, _, _ = promptWizard(t, []step{in("User prompt", "@editor"), {"editor", "Write the user prompt", exact, nil}})
+		got, err = w.askPrompt("User prompt", "user prompt", "", true)
+		require.NoError(t, err)
+		assert.Equal(t, exact, got)
+	})
+
+	t.Run("counted in UTF-16 units, like the service", func(t *testing.T) {
+		emoji := strings.Repeat("😀", playgroundMaxBlockChars/2+1) // 20,001 emoji = 40,002 units
+		w, _, out := promptWizard(t, []step{in("User prompt", emoji), in("User prompt", "short")})
+
+		_, err := w.askPrompt("User prompt", "user prompt", "", true)
+		require.NoError(t, err)
+		assert.Contains(t, out.String(), "longer than 40000 characters")
+	})
+}
+
 func TestPromptEditorCancelled(t *testing.T) {
 	w, _, _ := promptWizard(t, []step{in("User prompt", "@editor"), {"editor", "Write the user prompt", errPlaygroundWizardCancelled, nil}})
 
