@@ -359,6 +359,25 @@ func TestSeveralProvidersWithTheSameNameAreNotGuessed(t *testing.T) {
 	assert.Equal(t, "P3", in.Variations[0].ProviderID)
 }
 
+func TestAnExactProviderNameBeatsOneThatDiffersOnlyInCase(t *testing.T) {
+	providers := []playgroundProvider{{ID: "P1", Name: "OpenAI"}, {ID: "P2", Name: "OpenAi"}, {ID: "P3", Name: "openai"}}
+	cfg := goodConfig(t)
+
+	cfg.Variants[0].Model.Provider = "OpenAI"
+	in, err := buildPlaygroundRunInput(cfg, "f", providers, cfgEvaluators)
+	require.NoError(t, err, "one provider is named exactly OpenAI")
+	assert.Equal(t, "P1", in.Variations[0].ProviderID)
+
+	cfg.Variants[0].Model.Provider = "OPENAI"
+	_, err = buildPlaygroundRunInput(cfg, "f", providers, cfgEvaluators)
+	require.Error(t, err, "no exact name: three providers differ from it only in case")
+	assert.Contains(t, err.Error(), "matches 3 providers (ids: P1, P2, P3)")
+
+	cfg.Variants[0].Model.Provider = "Openai"
+	_, err = buildPlaygroundRunInput(cfg, "f", []playgroundProvider{{ID: "P9", Name: "OPENAI"}}, cfgEvaluators)
+	require.NoError(t, err, "a single provider that differs only in case is still found")
+}
+
 func TestAComingSoonEvaluatorIsRefusedInAConfig(t *testing.T) {
 	cfg := goodConfig(t)
 	cfg.Evaluators = []string{"faithfulness", "TOXICITY"}

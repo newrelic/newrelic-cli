@@ -413,21 +413,28 @@ func buildPlaygroundRunInput(cfg playgroundRunConfig, file string, providers []p
 		default:
 			var hit *playgroundProvider
 
-			var matches []string
+			// The id first, then the exact name, then the name in any case: the first of these that matches
+			// anything decides, and several matches at that step are refused, not guessed.
+			matches := matchProviders(providers, func(p playgroundProvider) bool { return p.ID == name })
+			if len(matches) == 0 {
+				matches = matchProviders(providers, func(p playgroundProvider) bool { return p.Name == name })
+			}
 
-			for j := range providers {
-				if strings.EqualFold(providers[j].Name, name) || providers[j].ID == name {
-					matches = append(matches, providers[j].ID)
+			if len(matches) == 0 {
+				matches = matchProviders(providers, func(p playgroundProvider) bool { return strings.EqualFold(p.Name, name) })
+			}
 
-					if hit == nil {
-						hit = &providers[j]
-					}
-				}
+			if len(matches) == 1 {
+				hit = &matches[0]
 			}
 
 			if len(matches) > 1 {
-				add(at+".model.provider", "%q matches %d providers (ids: %s): use the id of the one you mean", v.Model.Provider, len(matches), strings.Join(matches, ", "))
-				hit = nil
+				ids := make([]string, len(matches))
+				for j, m := range matches {
+					ids[j] = m.ID
+				}
+
+				add(at+".model.provider", "%q matches %d providers (ids: %s): use the id of the one you mean", v.Model.Provider, len(matches), strings.Join(ids, ", "))
 			} else if hit == nil {
 				text := fmt.Sprintf("provider %q not found. %s", v.Model.Provider, providerHint(name, providerNames))
 				if c := closest(name, providerNames); c != "" {
@@ -622,4 +629,17 @@ func savePlaygroundTemplate(path string, dataset bool) (string, string, error) {
 	}
 
 	return path, fmt.Sprintf(next, path, path), nil
+}
+
+// matchProviders returns the providers the test accepts.
+func matchProviders(providers []playgroundProvider, accept func(playgroundProvider) bool) []playgroundProvider {
+	var out []playgroundProvider
+
+	for _, p := range providers {
+		if accept(p) {
+			out = append(out, p)
+		}
+	}
+
+	return out
 }
