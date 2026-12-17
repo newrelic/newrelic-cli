@@ -712,11 +712,11 @@ func (w *playgroundWizard) askEvaluators(ctx context.Context) ([]string, error) 
 	}
 
 	// Only the chosen types are offered. An evaluator the playground UI greys out as
-	// "coming soon" cannot be used yet.
+	// "coming soon", or a custom one whose judge model is deprecated, cannot be used.
 	usable := []playgroundEvaluator{}
 
 	for _, e := range all {
-		if wanted[e.Type] && e.Status != playgroundEvaluatorComingSoon {
+		if wanted[e.Type] && e.Status != playgroundEvaluatorComingSoon && e.Status != playgroundEvaluatorDeprecated {
 			usable = append(usable, e)
 		}
 	}

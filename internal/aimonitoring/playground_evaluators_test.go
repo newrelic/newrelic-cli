@@ -25,6 +25,9 @@ type evalFake struct {
 	entityJSON  string
 	customPages []string // one JSON document per page
 
+	detailPages []string          // pages of the evaluators' model fields; none means the API key cannot read them
+	models      map[string]string // provider type -> JSON of its models; none means the model list cannot be read
+
 	failOn string // "guid", "entity" or "custom"
 	calls  map[string]int
 	vars   []map[string]interface{}
@@ -49,6 +52,26 @@ func (f *evalFake) run(_ context.Context, query string, variables map[string]int
 			body = f.customPages[page]
 		} else {
 			body = `{"actor":{"entityManagement":{"entitySearch":{"nextCursor":"","entities":[]}}}}`
+		}
+	case playgroundCustomEvaluatorDetailsQuery:
+		kind = "details"
+		page := f.calls["details"]
+		if page >= len(f.detailPages) {
+			f.calls[kind]++
+
+			return errors.New(`Cannot query field "modelConfig"`)
+		}
+
+		body = f.detailPages[page]
+	case playgroundModelsQuery:
+		kind = "models"
+		pt, _ := variables["providerType"].(string)
+
+		var ok bool
+		if body, ok = f.models[pt]; !ok {
+			f.calls[kind]++
+
+			return errors.New(`Cannot query field "modelsForProvider"`)
 		}
 	default:
 		f.t.Fatalf("unexpected query: %s", query)
@@ -343,4 +366,87 @@ func TestAIMonitoringPlaygroundEvaluatorsCommand(t *testing.T) {
 	assert.Equal(t, cmdPlayground, cmdPlaygroundEvaluators.Parent())
 	testcobra.CheckCobraMetadata(t, cmdPlaygroundEvaluators)
 	assert.Equal(t, 0, cmdPlaygroundEvaluators.Flags().NFlag())
+}
+
+func detailItem(id, step, model, providerType string) string {
+	if step == "" {
+		step = "null"
+	} else {
+		step = fmt.Sprintf("%q", step)
+	}
+
+	return fmt.Sprintf(`{"id":%q,"lastCompletedStep":%s,"modelConfig":{"model":%q},"providerConfig":{"providerType":%q}}`, id, step, model, providerType)
+}
+
+func modelsJSON(ids ...string) string {
+	items := make([]string, len(ids))
+	for i, id := range ids {
+		items[i] = fmt.Sprintf(`{"id":%q,"deprecation":{"expired":false}}`, id)
+	}
+
+	return `{"actor":{"aiMonitoring":{"modelsForProvider":{"models":[` + strings.Join(items, ",") + `]}}}}`
+}
+
+func TestCustomEvaluatorsWithAnUnavailableModelAreMarkedDeprecated(t *testing.T) {
+	f := defaultEvalFake(t)
+	f.detailPages = []string{customPage("",
+		detailItem("c1", "", "gpt-4o", "OPENAI"),
+		detailItem("c2", "", "gpt-3.5-old", "OPENAI"),
+	)}
+	f.models = map[string]string{"OPENAI": modelsJSON("gpt-4o")}
+
+	got, err := listPlaygroundEvaluators(context.Background(), f.run, 42)
+	require.NoError(t, err)
+
+	assert.Equal(t, []playgroundEvaluator{
+		{"c1", "Alpha judge", "custom", ""},
+		{"c2", "zeta judge", "custom", "deprecated"},
+	}, got[3:], "the one whose model is gone says so, the other is untouched")
+}
+
+func TestCustomEvaluatorsStillBeingSetUpAreLeftOut(t *testing.T) {
+	f := defaultEvalFake(t)
+	f.detailPages = []string{customPage("",
+		detailItem("c1", "", "gpt-4o", "OPENAI"),
+		detailItem("c2", "MODEL_CONFIG", "gpt-4o", "OPENAI"),
+	)}
+	f.models = map[string]string{"OPENAI": modelsJSON("gpt-4o")}
+
+	got, err := listPlaygroundEvaluators(context.Background(), f.run, 42)
+	require.NoError(t, err)
+
+	assert.Equal(t, []playgroundEvaluator{{"c1", "Alpha judge", "custom", ""}}, got[3:])
+}
+
+func TestCustomEvaluatorsAreNotMarkedWhenTheModelsCannotBeRead(t *testing.T) {
+	t.Run("the evaluator fields are not readable", func(t *testing.T) {
+		f := defaultEvalFake(t)
+		f.models = map[string]string{"OPENAI": modelsJSON("gpt-4o")}
+
+		got, err := listPlaygroundEvaluators(context.Background(), f.run, 42)
+		require.NoError(t, err)
+
+		assert.Equal(t, []playgroundEvaluator{{"c1", "Alpha judge", "custom", ""}, {"c2", "zeta judge", "custom", ""}}, got[3:])
+	})
+
+	t.Run("the model list is not readable", func(t *testing.T) {
+		f := defaultEvalFake(t)
+		f.detailPages = []string{customPage("", detailItem("c1", "", "gpt-4o", "OPENAI"), detailItem("c2", "", "old", "OPENAI"))}
+
+		got, err := listPlaygroundEvaluators(context.Background(), f.run, 42)
+		require.NoError(t, err)
+
+		assert.Equal(t, []playgroundEvaluator{{"c1", "Alpha judge", "custom", ""}, {"c2", "zeta judge", "custom", ""}}, got[3:], "nothing is marked that cannot be known")
+	})
+}
+
+func TestACustomEvaluatorWithoutAModelIsLeftAlone(t *testing.T) {
+	f := defaultEvalFake(t)
+	f.detailPages = []string{customPage("", `{"id":"c1","lastCompletedStep":null,"modelConfig":null,"providerConfig":null}`)}
+	f.models = map[string]string{"OPENAI": modelsJSON("gpt-4o")}
+
+	got, err := listPlaygroundEvaluators(context.Background(), f.run, 42)
+	require.NoError(t, err)
+
+	assert.Equal(t, "", got[3].Status)
 }

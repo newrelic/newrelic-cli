@@ -309,6 +309,10 @@ func resolveEvaluator(want string, all []playgroundEvaluator) (string, string) {
 			return "", fmt.Sprintf("evaluator %q is coming soon: the playground does not show its scores yet", want)
 		}
 
+		if hits[0].Status == playgroundEvaluatorDeprecated {
+			return "", fmt.Sprintf("evaluator %q is deprecated: the model it uses is no longer available", want)
+		}
+
 		return hits[0].ID, ""
 	case 0:
 		names := make([]string, 0, len(all))
