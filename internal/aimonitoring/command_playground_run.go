@@ -39,7 +39,7 @@ var cmdPlaygroundRun = &cobra.Command{
 The run command starts a run in the active account and prints its run id. Without
 --file it asks for everything in the terminal, one question at a time: a name,
 the model provider, the model, the system prompt and the user prompt of each
-variant (a later variant can reuse the model and prompts of the previous one),
+variant (write {{name}}, with two curly brackets on each side, where a value goes; a dataset column is a name) (a later variant can reuse the model and prompts of the previous one),
 then optionally a dataset and the evaluators. With --file it reads the run from
 a JSON or YAML file instead.
 

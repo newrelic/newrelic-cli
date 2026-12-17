@@ -266,6 +266,11 @@ func (w *playgroundWizard) askVariant(ctx context.Context, providers []playgroun
 		return v, err
 	}
 
+	if prev == nil {
+		w.say("\nTip: to put a value into a prompt, write it as {{name}}, with two curly brackets on each side, for example {{customer_message}}.")
+		w.say("A single pair, {name}, is plain text and is not filled in. With a dataset, the name is a column of the dataset.")
+	}
+
 	if v.systemPrompt, err = w.askPrompt("System prompt (optional, leave empty to skip)", "system prompt", prevSystem(prev), false); err != nil {
 		return v, err
 	}
@@ -486,7 +491,19 @@ func (w *playgroundWizard) askPrompt(message, what, previous string, required bo
 			continue
 		}
 
+		w.noteSingleBraces(text)
+
 		return text, nil
+	}
+}
+
+// singleBracePlaceholder matches {name} written with one pair of curly brackets, which is not a placeholder.
+var singleBracePlaceholder = regexp.MustCompile(`(?:^|[^{])\{([A-Za-z_][\w-]*)\}(?:[^}]|$)`)
+
+// noteSingleBraces says so when a prompt has {name} with one pair of curly brackets, which is sent as it is.
+func (w *playgroundWizard) noteSingleBraces(text string) {
+	if m := singleBracePlaceholder.FindStringSubmatch(text); m != nil {
+		w.say("Note: {%s} has one pair of curly brackets, so it is sent as plain text. To fill in a value, write {{%s}}.", m[1], m[1])
 	}
 }
 

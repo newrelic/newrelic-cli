@@ -433,6 +433,50 @@ func promptWizard(t *testing.T, steps []step) (*playgroundWizard, *scriptedPromp
 	return newWizard(t, &wizardGraph{}, steps)
 }
 
+func TestAPromptWithOneBracketPairGetsANote(t *testing.T) {
+	cases := map[string]bool{
+		"Say hello to {name}":       true,
+		"{name} first":              true,
+		"order {order-id} and more": true,
+		"Say hello to {{name}}":     false,
+		"three {{{name}}} brackets": false,
+		`json {"a": 1} is fine`:     false,
+		"empty {} braces":           false,
+		"nothing here":              false,
+		"set {a b} with a space":    false,
+	}
+
+	for text, want := range cases {
+		w, _, out := promptWizard(t, []step{in("User prompt", text)})
+
+		_, err := w.askPrompt("User prompt", "user prompt", "", true)
+		require.NoError(t, err)
+
+		got := strings.Contains(out.String(), "one pair of curly brackets")
+		assert.Equal(t, want, got, "%q", text)
+	}
+
+	w, _, out := promptWizard(t, []step{in("User prompt", "Hello {customer_message}")})
+	_, err := w.askPrompt("User prompt", "user prompt", "", true)
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "To fill in a value, write {{customer_message}}.")
+}
+
+func TestTheQuestionsExplainThePlaceholderFormatOnce(t *testing.T) {
+	w, _, out := newWizard(t, &wizardGraph{}, cat(
+		firstModel(),
+		[]step{sel("Model settings", 1)},
+		prompts("", "hi"),
+		[]step{conf("another variant", true)},
+		[]step{in("Variant name", nil), sel("Model", 0), sel("Model settings", 1), in("System prompt", ""), sel("User prompt", 0), conf("another variant", false), conf("dataset", false), conf("evaluators", false)},
+	))
+
+	_, err := w.run(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(out.String(), "Tip: to put a value into a prompt, write it as {{name}}"), "shown once, before the first variant's prompts")
+	assert.Contains(t, out.String(), "{name}, is plain text")
+}
+
 func TestPromptIsOneLineFinishedWithEnter(t *testing.T) {
 	w, p, _ := promptWizard(t, []step{in("User prompt", "  say hello  ")})
 
