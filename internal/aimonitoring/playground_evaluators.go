@@ -148,12 +148,14 @@ func listManagedPlaygroundEvaluators(ctx context.Context, graph playgroundGraphF
 
 	for _, e := range entity.Actor.EntityManagement.Entity.ManagedEvaluationsEntity.Evaluations {
 		id := strings.TrimSpace(e.EvaluationType)
-		if id == "" || seen[id] || (e.Enabled != nil && !*e.Enabled) || playgroundSkippedEvaluators[strings.ToUpper(id)] {
+		key := strings.ToUpper(id)
+
+		if id == "" || seen[key] || (e.Enabled != nil && !*e.Enabled) || playgroundSkippedEvaluators[key] {
 			continue
 		}
-		seen[id] = true
+		seen[key] = true
 		status := playgroundEvaluatorAvailable
-		if playgroundComingSoonEvaluators[id] {
+		if playgroundComingSoonEvaluators[key] {
 			status = playgroundEvaluatorComingSoon
 		}
 		out = append(out, playgroundEvaluator{ID: id, Name: playgroundEvaluatorLabel(id), Type: playgroundEvaluatorManaged, Status: status})

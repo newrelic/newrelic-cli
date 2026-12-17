@@ -391,8 +391,15 @@ func TestAssessResponseOverflow(t *testing.T) {
 		assert.True(t, res.Results[0].ResponseTruncated)
 	})
 
-	t.Run("exactly 4096 characters without a blob is flagged", func(t *testing.T) {
+	t.Run("exactly 4096 characters without a blob is complete: only a longer value goes to a blob", func(t *testing.T) {
 		c := nrdb.NRDBResult{"variation_id": "v1", "status": "success", "response": long}
+		res := assessPlaygroundRun(meta, playgroundSnapshot{runStatus: "SUCCESS", completions: []nrdb.NRDBResult{c}}, false)
+		assert.False(t, res.Results[0].ResponseTruncated)
+	})
+
+	t.Run("a text longer than 4096 UTF-16 units without a blob cannot be complete", func(t *testing.T) {
+		emoji := strings.Repeat("😀", playgroundResponseInlineMax/2+1) // 2049 emoji = 4098 units, 2049 characters
+		c := nrdb.NRDBResult{"variation_id": "v1", "status": "success", "response": emoji}
 		res := assessPlaygroundRun(meta, playgroundSnapshot{runStatus: "SUCCESS", completions: []nrdb.NRDBResult{c}}, false)
 		assert.True(t, res.Results[0].ResponseTruncated)
 	})
