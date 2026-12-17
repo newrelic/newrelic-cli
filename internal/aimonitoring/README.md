@@ -39,6 +39,7 @@ export NEW_RELIC_ACCOUNT_ID="your-account-id"
   - `--limit` — the maximum number of records to return (default `0`, every record)
 - **`newrelic aimonitoring dataset-version list`** — list every version of a dataset
   - `--dataset-id` — the dataset to list versions for (required, get it from `dataset search`)
+- **`newrelic aimonitoring model-provider list`** — list the model providers set up for AI Monitoring evaluations in the current account
 
 ## Command Reference
 
@@ -228,6 +229,27 @@ newrelic aimonitoring dataset delete --id <datasetId> --yes
 { "versionId": "MTIzfEFJTXxEQVRBU0VUX1ZFUlNJT058Mg" }
 ```
 
+### `aimonitoring model-provider list` - List AI Monitoring model providers
+
+Lists every `AI_PROVIDER_CONFIG` entity in the current account (`NEW_RELIC_ACCOUNT_ID` / `--accountId`), following `nextCursor` so every page is returned.
+
+```bash
+newrelic aimonitoring model-provider list --accountId 123
+```
+
+**Response:**
+
+```json
+[
+  {
+    "id": "MTIzfE5HRVB8QUlfUFJPVklERVJfQ09ORklHfDE",
+    "name": "OpenAI judge",
+    "description": "Judge model for support evals",
+    "enabled": true
+  }
+]
+```
+
 ### `aimonitoring events` - Query AI Monitoring telemetry
 
 Runs a NRQL `SELECT` against one of the NRDB event types reported for AI Monitoring, selected via `--type`:
@@ -279,6 +301,7 @@ internal/aimonitoring/
 ├── command_dataset_records.go       # dataset records command
 ├── helpers.go                       # shared helpers (confirmation prompt)
 ├── command_dataset_version_list.go  # dataset-version list command
+├── command_model_provider_list.go   # model-provider list command
 ├── entity_search.go                 # paginated EntityManagement entitySearch helper
 ├── command_test.go
 ├── command_events_test.go
@@ -289,7 +312,8 @@ internal/aimonitoring/
 ├── command_dataset_delete_test.go
 ├── command_dataset_delete_version_test.go
 ├── command_dataset_records_test.go
-└── command_dataset_version_list_test.go
+├── command_dataset_version_list_test.go
+└── command_model_provider_list_test.go
 ```
 
 ## Additional Resources
