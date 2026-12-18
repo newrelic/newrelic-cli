@@ -77,4 +77,4 @@ require (
 
 replace github.com/go-task/task/v3 => github.com/newrelic-forks/task/v3 v3.11.0
 
-replace github.com/newrelic/newrelic-client-go/v2 => ../newrelic-client-go
+replace github.com/newrelic/newrelic-client-go/v2 => github.com/nr-jaszczult/newrelic-client-go/v2 v2.0.0-20261217182747-028e756d807d
