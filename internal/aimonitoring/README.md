@@ -488,7 +488,7 @@ The config of a file is checked before anything is sent, and every problem is li
 
 ### `aimonitoring playground models` - List the models a run can use
 
-> **Needs access that customer API keys do not have yet.** `providerType` and `actor.aiMonitoring.modelsForProvider` are hidden from User API keys. The command is written but not yet tested against a live account.
+> **Needs access that customer API keys do not have yet.** `providerType` and `actor.aiMonitoring.modelsForProvider` are hidden from User API keys. Until then the command says so (`failed to list models: listing models isn't available for your API key yet. ...`) instead of printing NerdGraph's `Cannot query field` error, and `playground run` still works: you type the model id or pick one you used before. The command is written but not yet tested against a live account, because of that access.
 
 Lists the models of the account's model providers, with capabilities and parameters (such as temperature) and their limits. Expired models and the provider types the UI hides are left out.
 

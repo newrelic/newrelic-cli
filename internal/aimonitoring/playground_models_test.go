@@ -143,3 +143,31 @@ func TestListPlaygroundModels_ErrorsAreWrapped(t *testing.T) {
 	assert.ErrorContains(t, err, "models of provider type OPENAI")
 	assert.ErrorContains(t, err, "Cannot query field")
 }
+
+func TestExplainModelsError(t *testing.T) {
+	t.Run("the provider type and the model list, which a user API key cannot read yet", func(t *testing.T) {
+		for _, raw := range []string{
+			`failed to read the model providers: Cannot query field "providerType" on type "EntityManagementAiProviderConfigEntity".`,
+			`failed to read the models of provider type OPENAI: Cannot query field "aiMonitoring" on type "Actor".`,
+		} {
+			err := explainModelsError(errors.New(raw))
+			require.ErrorIs(t, err, errPlaygroundModelsNotAvailable)
+			assert.Contains(t, err.Error(), "isn't available for your API key yet")
+			assert.NotContains(t, err.Error(), "Cannot query field", "the raw GraphQL error is not shown")
+			assert.Contains(t, err.Error(), "playground run", "it says what still works")
+		}
+	})
+
+	t.Run("any other error is returned as it is", func(t *testing.T) {
+		raw := errors.New("401 unauthorized")
+		assert.Same(t, raw, explainModelsError(raw))
+	})
+
+	t.Run("no error stays no error", func(t *testing.T) {
+		assert.NoError(t, explainModelsError(nil))
+	})
+
+	t.Run("a missing provider is not turned into the access message", func(t *testing.T) {
+		assert.ErrorIs(t, explainModelsError(errPlaygroundNoProvider), errPlaygroundNoProvider)
+	})
+}

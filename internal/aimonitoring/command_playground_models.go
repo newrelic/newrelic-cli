@@ -44,6 +44,8 @@ newrelic aimonitoring playground models --provider-type OPENAI`,
 	PreRun: client.RequireClient,
 	Run: func(cmd *cobra.Command, args []string) {
 		models, err := runPlaygroundModels(utils.SignalCtx, playgroundModelsProviderName, playgroundModelsProviderType)
+		err = explainModelsError(err)
+
 		if errors.Is(err, errPlaygroundNoProvider) {
 			log.Warn(err.Error())
 			err = nil
@@ -53,6 +55,21 @@ newrelic aimonitoring playground models --provider-type OPENAI`,
 
 		utils.LogIfFatal(output.Print(models))
 	},
+}
+
+// errPlaygroundModelsNotAvailable is what "models" says when NerdGraph refuses the model list or the provider
+// type, which a user API key cannot read yet.
+var errPlaygroundModelsNotAvailable = errors.New("failed to list models: listing models isn't available for your API key yet. " +
+	"`playground run` still works: type the model id, or pick one you used before")
+
+// explainModelsError replaces NerdGraph's schema error ("Cannot query field ...") with an explanation, as the dataset
+// commands do when the feature is not enabled. Any other error is returned as it is.
+func explainModelsError(err error) error {
+	if isFieldNotReadableError(err) {
+		return errPlaygroundModelsNotAvailable
+	}
+
+	return err
 }
 
 func runPlaygroundModels(ctx context.Context, providerName, providerType string) ([]playgroundModel, error) {
