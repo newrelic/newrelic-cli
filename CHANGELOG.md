@@ -1,3 +1,10 @@
+<a name="v0.118.0"></a>
+## [v0.118.0] - 2026-12-18
+### Features
+- **aimonitoring:** add playground run and models commands ([#2057](https://github.com/newrelic/newrelic-cli/issues/2057))
+- **aimonitoring:** add playground results, history, config and evaluators commands ([#2056](https://github.com/newrelic/newrelic-cli/issues/2056))
+- **aimonitoring:** add the aimonitoring model-provider list sub-command ([#2047](https://github.com/newrelic/newrelic-cli/issues/2047))
+
 <a name="v0.117.11"></a>
 ## [v0.117.11] - 2026-12-16
 ### Bug Fixes
@@ -3057,7 +3064,8 @@
 - **profile:** Add listing of profiles to command
 - **profile:** Enable reading of profiles and use Region/APIKey from default profile
 
-[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.117.11...HEAD
+[Unreleased]: https://github.com/newrelic/newrelic-cli/compare/v0.118.0...HEAD
+[v0.118.0]: https://github.com/newrelic/newrelic-cli/compare/v0.117.11...v0.118.0
 [v0.117.11]: https://github.com/newrelic/newrelic-cli/compare/v0.117.10...v0.117.11
 [v0.117.10]: https://github.com/newrelic/newrelic-cli/compare/v0.117.9...v0.117.10
 [v0.117.9]: https://github.com/newrelic/newrelic-cli/compare/v0.117.8...v0.117.9
