@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/newrelic/newrelic-client-go/v2/pkg/aimonitoring"
 	"github.com/newrelic/newrelic-client-go/v2/pkg/nrdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -168,162 +169,252 @@ func TestValidatePlaygroundRunInput(t *testing.T) {
 	})
 }
 
-func TestPlaygroundRunVariables(t *testing.T) {
+func TestToClientRunInput(t *testing.T) {
 	in := normalizePlaygroundRunInput(validRunInput())
-	run, err := playgroundRunVariables(in, "ENTITY")
-	require.NoError(t, err)
+	run := toClientRunInput(in, "ENTITY")
 
-	assert.Equal(t, "ENTITY", run["playgroundEntityGuid"])
-	assert.Contains(t, run, "variations")
-	assert.Contains(t, run, "inputs")
-	assert.Equal(t, []interface{}{"TOXICITY"}, run["evaluators"])
-	assert.NotContains(t, run, "dataset")
+	assert.Equal(t, "ENTITY", run.PlaygroundEntityGUID)
+	assert.Equal(t, []string{"TOXICITY"}, run.Evaluators)
+	assert.Nil(t, run.Dataset, "a run without a dataset leaves the field out")
+	require.Len(t, run.Variations, len(in.Variations))
+	assert.Equal(t, "gpt", run.Variations[0].ModelId)
+	assert.Equal(t, "prov", run.Variations[0].ProviderId)
+	assert.Equal(t, in.Variations[0].VariationID, run.Variations[0].VariationId)
+	require.Len(t, run.Inputs, len(in.Inputs))
 
-	v := run["variations"].([]interface{})[0].(map[string]interface{})
-	assert.Equal(t, "gpt", v["modelId"])
-	assert.Equal(t, "prov", v["providerId"])
+	t.Run("messages, params and input values are carried over", func(t *testing.T) {
+		in := playgroundRunInput{
+			Variations: []playgroundRunVariation{{
+				VariationID: "v1", LabelName: "A", ProviderID: "p", ModelID: "m",
+				ModelParams: []playgroundRunKV{{Key: "temperature", Value: "0.2"}},
+				Messages:    []playgroundRunMessage{{Role: "SYSTEM", Content: "be brief"}, {Role: "USER", Content: "say {{w}}"}},
+			}},
+			Inputs: []playgroundRunInputRow{{InputID: "i1", ExpectedOutput: "hi", Context: "ctx", Values: []playgroundRunVariable{{Name: "w", Value: "hi"}}}},
+		}
 
-	in.Evaluators, in.Inputs = nil, nil
-	run, err = playgroundRunVariables(in, "E")
-	require.NoError(t, err)
-	assert.NotContains(t, run, "evaluators")
-	assert.NotContains(t, run, "inputs")
+		run := toClientRunInput(in, "E")
+		assert.Equal(t, []aimonitoring.AiPlaygroundPlaygroundModelParam{{Key: "temperature", Value: "0.2"}}, run.Variations[0].ModelParams)
+		assert.Equal(t, []aimonitoring.AiPlaygroundPlaygroundMessageInput{{Role: "SYSTEM", Content: "be brief"}, {Role: "USER", Content: "say {{w}}"}}, run.Variations[0].Messages)
+		assert.Equal(t, []aimonitoring.AiPlaygroundPlaygroundInputRow{{
+			InputId: "i1", ExpectedOutput: "hi", Context: "ctx",
+			Values: []aimonitoring.AiPlaygroundPlaygroundVariableValue{{Name: "w", Value: "hi"}},
+		}}, run.Inputs)
+	})
+
+	t.Run("no evaluators is an empty list, not null; no inputs are left out", func(t *testing.T) {
+		in.Evaluators, in.Inputs = nil, nil
+		run := toClientRunInput(in, "E")
+		assert.NotNil(t, run.Evaluators)
+		assert.Empty(t, run.Evaluators)
+
+		raw, err := json.Marshal(run)
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), `"evaluators":[]`)
+		assert.NotContains(t, string(raw), `"inputs"`)
+		assert.NotContains(t, string(raw), `"dataset"`, "the playground service must not get an empty dataset object")
+	})
+
+	t.Run("a dataset is sent as one, with its rows", func(t *testing.T) {
+		in.Inputs = nil
+		in.Dataset = &playgroundRunDataset{DatasetEntityGuid: "g", DatasetEntityVersion: "v", Rows: []string{"0", "2"}}
+
+		run := toClientRunInput(in, "E")
+		require.NotNil(t, run.Dataset)
+		assert.Equal(t, aimonitoring.AiPlaygroundPlaygroundDatasetInput{DatasetEntityGUID: "g", DatasetEntityVersion: "v", Rows: []string{"0", "2"}}, *run.Dataset)
+	})
 }
 
-// fakeGraph answers each query by its text and records the calls.
-type fakeGraph struct {
-	pages   []string // entity search responses, one per page
+// fakeRunAPI answers the three calls of starting a run and records them.
+type fakeRunAPI struct {
+	pages   []*aimonitoring.AiPlaygroundEntitySearchResult // one per search call
 	created string
 	runID   string
-	errOn   string
+	errOn   string // "search", "create" or "run"
+
 	calls   []string
-	vars    map[string]map[string]interface{}
+	cursors []*string
+	started aimonitoring.AiPlaygroundRunPlaygroundInput
 }
 
-func (f *fakeGraph) fn() playgroundGraphFunc {
-	return func(_ context.Context, query string, variables map[string]interface{}, resp interface{}) error {
-		key := ""
+func (f *fakeRunAPI) SearchPlaygrounds(_ context.Context, cursor *string) (*aimonitoring.AiPlaygroundEntitySearchResult, error) {
+	f.calls = append(f.calls, "search")
+	f.cursors = append(f.cursors, cursor)
 
-		switch {
-		case strings.Contains(query, "aiPlaygroundRunPlayground"):
-			key = "run"
-		case strings.Contains(query, "entityManagementCreateAiPlayground"):
-			key = "create"
-		case strings.Contains(query, "AI_PLAYGROUND"):
-			key = "search"
-		}
+	if f.errOn == "search" {
+		return nil, errors.New("search failed")
+	}
 
-		f.calls = append(f.calls, key)
-		if f.vars == nil {
-			f.vars = map[string]map[string]interface{}{}
-		}
-		f.vars[key] = variables
+	n := len(f.cursors)
+	if n > len(f.pages) {
+		return &aimonitoring.AiPlaygroundEntitySearchResult{}, nil
+	}
 
-		if f.errOn == key {
-			return errors.New("Cannot query field \"" + key + "\"")
-		}
+	return f.pages[n-1], nil
+}
 
-		switch key {
-		case "search":
-			idx := 0
-			for _, c := range f.calls {
-				if c == "search" {
-					idx++
-				}
-			}
-			return json.Unmarshal([]byte(f.pages[idx-1]), resp)
-		case "create":
-			return json.Unmarshal([]byte(`{"entityManagementCreateAiPlayground":{"entity":{"id":"`+f.created+`"}}}`), resp)
-		case "run":
-			return json.Unmarshal([]byte(`{"aiPlaygroundRunPlayground":{"runId":"`+f.runID+`"}}`), resp)
-		}
+func (f *fakeRunAPI) CreatePlayground(_ context.Context, _ int, _ int64) (string, error) {
+	f.calls = append(f.calls, "create")
 
-		return errors.New("unexpected query")
+	if f.errOn == "create" {
+		return "", errors.New("create failed")
+	}
+
+	return f.created, nil
+}
+
+func (f *fakeRunAPI) StartRun(_ context.Context, run aimonitoring.AiPlaygroundRunPlaygroundInput) (string, error) {
+	f.calls = append(f.calls, "run")
+	f.started = run
+
+	if f.errOn == "run" {
+		return "", errors.New("run failed")
+	}
+
+	return f.runID, nil
+}
+
+func playgroundPage(next string, entities ...aimonitoring.AiPlaygroundEntity) *aimonitoring.AiPlaygroundEntitySearchResult {
+	return &aimonitoring.AiPlaygroundEntitySearchResult{Entities: entities, NextCursor: next}
+}
+
+func playgroundOf(id, name, scopeID string) aimonitoring.AiPlaygroundEntity {
+	return aimonitoring.AiPlaygroundEntity{
+		ID: id, Name: name,
+		Scope: aimonitoring.EntityManagementScopedReference{ID: scopeID, Type: aimonitoring.EntityManagementEntityScopeTypes.ACCOUNT},
 	}
 }
 
-const searchPageMatch = `{"actor":{"entityManagement":{"entitySearch":{"nextCursor":"","entities":[
- {"id":"OTHER","name":"7:1:defaultconfig","scope":{"id":"1","type":"ACCOUNT"}},
- {"id":"WRONGACCT","name":"7:1:defaultconfig","scope":{"id":"2","type":"ACCOUNT"}},
- {"id":"MINE","name":"7:1:defaultconfig","scope":{"id":"1","type":"ACCOUNT"}}]}}}}`
-
 func TestFindPlaygroundEntity(t *testing.T) {
-	f := &fakeGraph{pages: []string{
-		`{"actor":{"entityManagement":{"entitySearch":{"nextCursor":"c2","entities":[{"id":"X","name":"8:1:defaultconfig","scope":{"id":"1","type":"ACCOUNT"}}]}}}}`,
-		`{"actor":{"entityManagement":{"entitySearch":{"nextCursor":"","entities":[{"id":"WRONGACCT","name":"7:1:defaultconfig","scope":{"id":"2","type":"ACCOUNT"}},{"id":"MINE","name":"7:1:defaultconfig","scope":{"id":"1","type":"ACCOUNT"}}]}}}}`,
+	f := &fakeRunAPI{pages: []*aimonitoring.AiPlaygroundEntitySearchResult{
+		playgroundPage("c2", playgroundOf("X", "8:1:defaultconfig", "1")),
+		playgroundPage("", playgroundOf("WRONGACCT", "7:1:defaultconfig", "2"), playgroundOf("MINE", "7:1:defaultconfig", "1")),
 	}}
 
-	id, err := findPlaygroundEntity(context.Background(), f.fn(), 1, 7)
+	id, err := findPlaygroundEntity(context.Background(), f, 1, 7)
 	require.NoError(t, err)
 	assert.Equal(t, "MINE", id, "matches name, account and follows the cursor")
-	assert.Equal(t, "c2", f.vars["search"]["cursor"])
+	require.Len(t, f.cursors, 2)
+	assert.Nil(t, f.cursors[0], "the first page has no cursor")
+	assert.Equal(t, "c2", *f.cursors[1])
 }
 
 func TestFindPlaygroundEntity_None(t *testing.T) {
-	f := &fakeGraph{pages: []string{`{"actor":{"entityManagement":{"entitySearch":{"nextCursor":"","entities":[]}}}}`}}
-	id, err := findPlaygroundEntity(context.Background(), f.fn(), 1, 7)
+	f := &fakeRunAPI{pages: []*aimonitoring.AiPlaygroundEntitySearchResult{playgroundPage("")}}
+	id, err := findPlaygroundEntity(context.Background(), f, 1, 7)
 	require.NoError(t, err)
 	assert.Empty(t, id)
 }
 
 func TestGetOrCreatePlaygroundEntity(t *testing.T) {
 	t.Run("reuses the existing entity", func(t *testing.T) {
-		f := &fakeGraph{pages: []string{searchPageMatch}, created: "NEW"}
-		id, err := getOrCreatePlaygroundEntity(context.Background(), f.fn(), 1, 7)
+		f := &fakeRunAPI{pages: []*aimonitoring.AiPlaygroundEntitySearchResult{
+			playgroundPage("", playgroundOf("OTHER", "7:1:defaultconfig", "1"), playgroundOf("WRONGACCT", "7:1:defaultconfig", "2")),
+		}, created: "NEW"}
+		id, err := getOrCreatePlaygroundEntity(context.Background(), f, 1, 7)
 		require.NoError(t, err)
 		assert.Equal(t, "OTHER", id)
 		assert.NotContains(t, f.calls, "create")
 	})
 
 	t.Run("creates when missing", func(t *testing.T) {
-		f := &fakeGraph{pages: []string{`{"actor":{"entityManagement":{"entitySearch":{"nextCursor":"","entities":[]}}}}`}, created: "NEW"}
-		id, err := getOrCreatePlaygroundEntity(context.Background(), f.fn(), 1, 7)
+		f := &fakeRunAPI{pages: []*aimonitoring.AiPlaygroundEntitySearchResult{playgroundPage("")}, created: "NEW"}
+		id, err := getOrCreatePlaygroundEntity(context.Background(), f, 1, 7)
+		require.NoError(t, err)
+		assert.Equal(t, "NEW", id)
+		assert.Equal(t, []string{"search", "create"}, f.calls)
+	})
+
+	t.Run("lookup error stops before creating", func(t *testing.T) {
+		f := &fakeRunAPI{errOn: "search"}
+		_, err := getOrCreatePlaygroundEntity(context.Background(), f, 1, 7)
+		assert.ErrorContains(t, err, "look up")
+		assert.NotContains(t, f.calls, "create")
+	})
+
+	t.Run("a create error is returned", func(t *testing.T) {
+		f := &fakeRunAPI{pages: []*aimonitoring.AiPlaygroundEntitySearchResult{playgroundPage("")}, errOn: "create"}
+		_, err := getOrCreatePlaygroundEntity(context.Background(), f, 1, 7)
+		assert.ErrorContains(t, err, "create failed")
+	})
+}
+
+// fakeCreateGraph answers the one hand-written call, the creation of the playground entity.
+type fakeCreateGraph struct {
+	id   string
+	err  error
+	vars map[string]interface{}
+}
+
+func (f *fakeCreateGraph) fn() playgroundGraphFunc {
+	return func(_ context.Context, _ string, variables map[string]interface{}, resp interface{}) error {
+		f.vars = variables
+
+		if f.err != nil {
+			return f.err
+		}
+
+		return json.Unmarshal([]byte(`{"entityManagementCreateAiPlayground":{"entity":{"id":"`+f.id+`"}}}`), resp)
+	}
+}
+
+func TestCreatePlaygroundEntity(t *testing.T) {
+	t.Run("sends the entity and returns its id", func(t *testing.T) {
+		f := &fakeCreateGraph{id: "NEW"}
+		id, err := createPlaygroundEntity(context.Background(), f.fn(), 1, 7)
 		require.NoError(t, err)
 		assert.Equal(t, "NEW", id)
 
-		entity := f.vars["create"]["entity"].(map[string]interface{})
+		entity := f.vars["entity"].(map[string]interface{})
 		assert.Equal(t, "7:1:defaultconfig", entity["name"])
 		assert.Equal(t, map[string]interface{}{"id": "1", "type": "ACCOUNT"}, entity["scope"])
 		assert.Equal(t, 0, entity["versionCount"])
 	})
 
-	t.Run("create returning no id is an error", func(t *testing.T) {
-		f := &fakeGraph{pages: []string{`{"actor":{"entityManagement":{"entitySearch":{"entities":[]}}}}`}}
-		_, err := getOrCreatePlaygroundEntity(context.Background(), f.fn(), 1, 7)
+	t.Run("no id is an error", func(t *testing.T) {
+		f := &fakeCreateGraph{}
+		_, err := createPlaygroundEntity(context.Background(), f.fn(), 1, 7)
 		assert.ErrorContains(t, err, "no id")
 	})
 
-	t.Run("lookup error stops before creating", func(t *testing.T) {
-		f := &fakeGraph{errOn: "search"}
-		_, err := getOrCreatePlaygroundEntity(context.Background(), f.fn(), 1, 7)
-		assert.ErrorContains(t, err, "look up")
-		assert.NotContains(t, f.calls, "create")
+	t.Run("an API key that cannot see the call is pointed to the playground page", func(t *testing.T) {
+		for _, raw := range []string{
+			`Cannot query field "entityManagementCreateAiPlayground" on type "RootMutationType".`,
+			`Unknown type "EntityManagementAiPlaygroundEntityCreateInput".`,
+		} {
+			f := &fakeCreateGraph{err: errors.New(raw)}
+			_, err := createPlaygroundEntity(context.Background(), f.fn(), 1, 7)
+			require.ErrorIs(t, err, errPlaygroundCannotCreate)
+			assert.Contains(t, err.Error(), "Open the AI Monitoring playground in the New Relic UI")
+			assert.NotContains(t, err.Error(), "Cannot query field", "the raw GraphQL error is not shown")
+			assert.NotContains(t, err.Error(), "Unknown type")
+		}
 	})
 
-	t.Run("create error is wrapped", func(t *testing.T) {
-		f := &fakeGraph{pages: []string{`{"actor":{"entityManagement":{"entitySearch":{"entities":[]}}}}`}, errOn: "create"}
-		_, err := getOrCreatePlaygroundEntity(context.Background(), f.fn(), 1, 7)
-		assert.ErrorContains(t, err, "create the playground entity")
+	t.Run("any other failure is wrapped, not hidden", func(t *testing.T) {
+		f := &fakeCreateGraph{err: errors.New("503 service unavailable")}
+		_, err := createPlaygroundEntity(context.Background(), f.fn(), 1, 7)
+		assert.ErrorContains(t, err, "failed to create the playground entity")
+		assert.ErrorContains(t, err, "503 service unavailable")
+		assert.NotErrorIs(t, err, errPlaygroundCannotCreate)
 	})
 }
 
 func TestStartPlaygroundRun(t *testing.T) {
-	f := &fakeGraph{runID: "run-123"}
+	f := &fakeRunAPI{runID: "run-123"}
 	in := normalizePlaygroundRunInput(validRunInput())
 
-	id, err := startPlaygroundRun(context.Background(), f.fn(), in, "ENTITY")
+	id, err := startPlaygroundRun(context.Background(), f, in, "ENTITY")
 	require.NoError(t, err)
 	assert.Equal(t, "run-123", id)
+	assert.Equal(t, "ENTITY", f.started.PlaygroundEntityGUID)
+	assert.Equal(t, "gpt", f.started.Variations[0].ModelId)
 
-	run := f.vars["run"]["run"].(map[string]interface{})
-	assert.Equal(t, "ENTITY", run["playgroundEntityGuid"])
-
-	f = &fakeGraph{runID: ""}
-	_, err = startPlaygroundRun(context.Background(), f.fn(), in, "E")
+	f = &fakeRunAPI{runID: ""}
+	_, err = startPlaygroundRun(context.Background(), f, in, "E")
 	assert.ErrorContains(t, err, "no run id")
 
-	f = &fakeGraph{errOn: "run"}
-	_, err = startPlaygroundRun(context.Background(), f.fn(), in, "E")
+	f = &fakeRunAPI{errOn: "run"}
+	_, err = startPlaygroundRun(context.Background(), f, in, "E")
 	assert.ErrorContains(t, err, "start the run")
 }
 
@@ -361,12 +452,22 @@ func TestLoadStartedRunMeta_OtherErrorsAreNotRetried(t *testing.T) {
 	assert.Equal(t, 1, attempts)
 }
 
-func TestFindPlaygroundEntityNeverReportsNotFoundWhenTheSearchRanOutOfPages(t *testing.T) {
-	endless := func(_ context.Context, _ string, _ map[string]interface{}, resp interface{}) error {
-		return json.Unmarshal([]byte(`{"actor":{"entityManagement":{"entitySearch":{"nextCursor":"more","entities":[]}}}}`), resp)
-	}
+type endlessSearch struct{}
 
-	id, err := getOrCreatePlaygroundEntity(context.Background(), endless, 1, 7)
+func (endlessSearch) SearchPlaygrounds(context.Context, *string) (*aimonitoring.AiPlaygroundEntitySearchResult, error) {
+	return playgroundPage("more"), nil
+}
+
+func (endlessSearch) CreatePlayground(context.Context, int, int64) (string, error) {
+	return "SHOULD-NOT-BE-CREATED", nil
+}
+
+func (endlessSearch) StartRun(context.Context, aimonitoring.AiPlaygroundRunPlaygroundInput) (string, error) {
+	return "", nil
+}
+
+func TestFindPlaygroundEntityNeverReportsNotFoundWhenTheSearchRanOutOfPages(t *testing.T) {
+	id, err := getOrCreatePlaygroundEntity(context.Background(), endlessSearch{}, 1, 7)
 	require.Error(t, err, "not found is not certain, so a second entity must not be created")
 	assert.Empty(t, id)
 	assert.Contains(t, err.Error(), "not creating another one")

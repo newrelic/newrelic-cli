@@ -49,7 +49,8 @@ saves a template (playground-dataset.json) and the run file points to it with "d
 (a relative path is read from the folder of the run file).
 Before anything starts, the files are checked and every problem is listed with its place.
 
-From a file: the command finds (or creates) your playground entity, starts the run and
+From a file: the command finds your playground entity (it asks you to open the playground in the
+New Relic UI once when you have none and your API key cannot create it), starts the run and
 prints its run id. The file has the same shape as the output of "playground config", so a past
 run can be repeated or changed:
 
@@ -242,12 +243,12 @@ func runPlaygroundRun(ctx context.Context, path string, wait bool, timeout strin
 		return nil, "", err
 	}
 
-	entityGUID, err := getOrCreatePlaygroundEntity(ctx, graph, accountID, userID)
+	entityGUID, err := getOrCreatePlaygroundEntity(ctx, clientRunAPI{}, accountID, userID)
 	if err != nil {
 		return nil, "", err
 	}
 
-	runID, err := startPlaygroundRun(ctx, graph, in, entityGUID)
+	runID, err := startPlaygroundRun(ctx, clientRunAPI{}, in, entityGUID)
 	if err != nil {
 		return nil, "", err
 	}

@@ -426,7 +426,7 @@ newrelic aimonitoring model-provider list --accountId 123
 
 ### `aimonitoring playground run` - Start a playground run
 
-> **Needs access that customer API keys do not have yet.** Starting a run and creating the playground entity are not confirmed to work with a User API key. The command is written but not yet tested against a live account; `--dry-run` works today.
+> **Needs access that customer API keys do not have yet.** Starting a run and creating the playground entity are not confirmed to work with a User API key. The run and the search for your playground go through newrelic-client-go. Creating the playground (only needed when your account has none) is not in the schema a User API key sees, so when it is refused the command says to open the AI Monitoring playground in the New Relic UI once, which creates it, and to run again. The command is written but not yet tested against a live account with a real run; `--dry-run` works today.
 
 Without `--file` the command asks for everything in the terminal, one question at a time, and prints the run id when the run has started:
 

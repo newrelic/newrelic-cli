@@ -12,6 +12,10 @@ import (
 	"unicode/utf16"
 
 	"gopkg.in/yaml.v2"
+
+	"github.com/newrelic/newrelic-client-go/v2/pkg/aimonitoring"
+
+	"github.com/newrelic/newrelic-cli/internal/client"
 )
 
 // Limits of the playground UI (nerdlets/home/constants.ts). The service
@@ -33,46 +37,12 @@ var playgroundMessageRoles = map[string]bool{"SYSTEM": true, "USER": true, "ASSI
 // Queries and mutations (the ones the playground UI uses)
 // ---------------------------------------------------------------------------
 
-// The mutation is stitched into NerdGraph under the AiPlayground namespace.
-// The argument is named "run", not "input".
-const playgroundRunMutation = `mutation($run: AiPlaygroundRunPlaygroundInput!) {
-  aiPlaygroundRunPlayground(run: $run) { runId }
-}`
-
-const playgroundEntitySearchQuery = `query($cursor: String) { actor { entityManagement {
-  entitySearch(query: "type = 'AI_PLAYGROUND'", cursor: $cursor) {
-    nextCursor
-    entities { id name ... on EntityManagementAiPlaygroundEntity { scope { id type } } }
-  }
-} } }`
-
+// The playground entity is created with a hand-written call: entityManagementCreateAiPlayground is not in the
+// schema a customer API key sees, so newrelic-client-go cannot offer it. The run itself and the search for the
+// playground entity go through the client (see clientRunAPI).
 const playgroundEntityCreateMutation = `mutation($entity: EntityManagementAiPlaygroundEntityCreateInput!) {
   entityManagementCreateAiPlayground(aiPlaygroundEntity: $entity) { entity { id } }
 }`
-
-type playgroundRunMutationResponse struct {
-	AiPlaygroundRunPlayground struct {
-		RunID string `json:"runId"`
-	} `json:"aiPlaygroundRunPlayground"`
-}
-
-type playgroundEntitySearchResponse struct {
-	Actor struct {
-		EntityManagement struct {
-			EntitySearch struct {
-				NextCursor string `json:"nextCursor"`
-				Entities   []struct {
-					ID    string `json:"id"`
-					Name  string `json:"name"`
-					Scope struct {
-						ID   string `json:"id"`
-						Type string `json:"type"`
-					} `json:"scope"`
-				} `json:"entities"`
-			} `json:"entitySearch"`
-		} `json:"entityManagement"`
-	} `json:"actor"`
-}
 
 type playgroundEntityCreateResponse struct {
 	EntityManagementCreateAiPlayground struct {
@@ -81,6 +51,11 @@ type playgroundEntityCreateResponse struct {
 		} `json:"entity"`
 	} `json:"entityManagementCreateAiPlayground"`
 }
+
+// errPlaygroundCannotCreate is what "run" says when the account has no playground yet and the API key cannot
+// create one.
+var errPlaygroundCannotCreate = errors.New("your account has no playground yet, and creating one isn't available for your API key. " +
+	"Open the AI Monitoring playground in the New Relic UI once to create it, then run this again")
 
 // playgroundStartedRun is what "run" prints when it does not wait.
 type playgroundStartedRun struct {
@@ -330,29 +305,56 @@ func validateRunInputCoverage(in playgroundRunInput) error {
 	return nil
 }
 
-// playgroundRunVariables is the "run" variable of the mutation: the run input plus the playground entity.
-func playgroundRunVariables(in playgroundRunInput, entityGUID string) (map[string]interface{}, error) {
-	raw, err := json.Marshal(in)
-	if err != nil {
-		return nil, fmt.Errorf("failed to encode the run: %w", err)
+// toClientRunInput is the run input the client sends: the run input plus the playground entity.
+func toClientRunInput(in playgroundRunInput, entityGUID string) aimonitoring.AiPlaygroundRunPlaygroundInput {
+	run := aimonitoring.AiPlaygroundRunPlaygroundInput{
+		PlaygroundEntityGUID: entityGUID,
+		// The service needs the list (the playground page sends an empty one), so it is never null.
+		Evaluators: append([]string{}, in.Evaluators...),
 	}
 
-	run := map[string]interface{}{}
-	if err := json.Unmarshal(raw, &run); err != nil {
-		return nil, fmt.Errorf("failed to encode the run: %w", err)
+	for _, v := range in.Variations {
+		variation := aimonitoring.AiPlaygroundPlaygroundVariationInput{
+			VariationId: v.VariationID,
+			LabelName:   v.LabelName,
+			ProviderId:  v.ProviderID,
+			ModelId:     v.ModelID,
+		}
+
+		for _, p := range v.ModelParams {
+			variation.ModelParams = append(variation.ModelParams, aimonitoring.AiPlaygroundPlaygroundModelParam{Key: p.Key, Value: p.Value})
+		}
+
+		for _, m := range v.Messages {
+			variation.Messages = append(variation.Messages, aimonitoring.AiPlaygroundPlaygroundMessageInput{
+				Role:    aimonitoring.AiPlaygroundPlaygroundMessageRole(m.Role),
+				Content: m.Content,
+			})
+		}
+
+		run.Variations = append(run.Variations, variation)
 	}
 
-	run["playgroundEntityGuid"] = entityGUID
+	for _, row := range in.Inputs {
+		input := aimonitoring.AiPlaygroundPlaygroundInputRow{InputId: row.InputID, ExpectedOutput: row.ExpectedOutput, Context: row.Context}
 
-	if len(in.Evaluators) == 0 {
-		delete(run, "evaluators")
+		for _, v := range row.Values {
+			input.Values = append(input.Values, aimonitoring.AiPlaygroundPlaygroundVariableValue{Name: v.Name, Value: v.Value})
+		}
+
+		run.Inputs = append(run.Inputs, input)
 	}
 
-	if len(in.Inputs) == 0 {
-		delete(run, "inputs")
+	// A run without a dataset leaves the field out: it is a pointer for that reason.
+	if in.Dataset != nil {
+		run.Dataset = &aimonitoring.AiPlaygroundPlaygroundDatasetInput{
+			DatasetEntityGUID:    in.Dataset.DatasetEntityGuid,
+			DatasetEntityVersion: in.Dataset.DatasetEntityVersion,
+			Rows:                 append([]string{}, in.Dataset.Rows...),
+		}
 	}
 
-	return run, nil
+	return run
 }
 
 // ---------------------------------------------------------------------------
@@ -364,23 +366,56 @@ func playgroundEntityName(userID int64, accountID int) string {
 	return fmt.Sprintf("%d:%d:defaultconfig", userID, accountID)
 }
 
+// playgroundRunAPI is what starting a run needs from New Relic. The real one calls newrelic-client-go (and one
+// hand-written call to create the playground); a test answers it itself.
+type playgroundRunAPI interface {
+	// SearchPlaygrounds reads one page of the AI_PLAYGROUND entities the API key can see.
+	SearchPlaygrounds(ctx context.Context, cursor *string) (*aimonitoring.AiPlaygroundEntitySearchResult, error)
+	// CreatePlayground creates the user's playground entity in the account and returns its id.
+	CreatePlayground(ctx context.Context, accountID int, userID int64) (string, error)
+	// StartRun starts the run and returns its run id.
+	StartRun(ctx context.Context, run aimonitoring.AiPlaygroundRunPlaygroundInput) (string, error)
+}
+
+// clientRunAPI is the playgroundRunAPI that calls newrelic-client-go.
+type clientRunAPI struct{}
+
+func (clientRunAPI) SearchPlaygrounds(ctx context.Context, cursor *string) (*aimonitoring.AiPlaygroundEntitySearchResult, error) {
+	return client.NRClient.AIMonitoring.GetAiPlaygroundEntitySearchWithContext(ctx, cursor)
+}
+
+func (clientRunAPI) CreatePlayground(ctx context.Context, accountID int, userID int64) (string, error) {
+	return createPlaygroundEntity(ctx, playgroundClientGraph, accountID, userID)
+}
+
+func (clientRunAPI) StartRun(ctx context.Context, run aimonitoring.AiPlaygroundRunPlaygroundInput) (string, error) {
+	result, err := client.NRClient.AIMonitoring.AiPlaygroundRunPlaygroundWithContext(ctx, run)
+	if err != nil {
+		return "", err
+	}
+
+	if result == nil {
+		return "", nil
+	}
+
+	return result.RunId, nil
+}
+
 // findPlaygroundEntity returns the id of the user's playground entity in the account, or "" if there is none.
-func findPlaygroundEntity(ctx context.Context, graph playgroundGraphFunc, accountID int, userID int64) (string, error) {
+func findPlaygroundEntity(ctx context.Context, api playgroundRunAPI, accountID int, userID int64) (string, error) {
 	name := playgroundEntityName(userID, accountID)
 	scopeID := fmt.Sprintf("%d", accountID)
 
-	var cursor interface{}
+	var cursor *string
 
 	for page := 0; page < maxEntitySearchPages; page++ {
-		var resp playgroundEntitySearchResponse
-
-		if err := graph(ctx, playgroundEntitySearchQuery, map[string]interface{}{"cursor": cursor}, &resp); err != nil {
+		search, err := api.SearchPlaygrounds(ctx, cursor)
+		if err != nil {
 			return "", fmt.Errorf("failed to look up the playground entity: %w", err)
 		}
 
-		search := resp.Actor.EntityManagement.EntitySearch
 		for _, e := range search.Entities {
-			if e.Name == name && e.Scope.Type == "ACCOUNT" && e.Scope.ID == scopeID && e.ID != "" {
+			if e.Name == name && e.Scope.Type == aimonitoring.EntityManagementEntityScopeTypes.ACCOUNT && e.Scope.ID == scopeID && e.ID != "" {
 				return e.ID, nil
 			}
 		}
@@ -389,7 +424,8 @@ func findPlaygroundEntity(ctx context.Context, graph playgroundGraphFunc, accoun
 			return "", nil
 		}
 
-		cursor = search.NextCursor
+		next := search.NextCursor
+		cursor = &next
 	}
 
 	// Not finding the entity because the search stopped early would create a second one and split the run history.
@@ -408,6 +444,10 @@ func createPlaygroundEntity(ctx context.Context, graph playgroundGraphFunc, acco
 
 	var resp playgroundEntityCreateResponse
 	if err := graph(ctx, playgroundEntityCreateMutation, vars, &resp); err != nil {
+		if isPlaygroundCreateNotAvailableError(err) {
+			return "", errPlaygroundCannotCreate
+		}
+
 		return "", fmt.Errorf("failed to create the playground entity: %w", err)
 	}
 
@@ -419,29 +459,29 @@ func createPlaygroundEntity(ctx context.Context, graph playgroundGraphFunc, acco
 	return id, nil
 }
 
+// isPlaygroundCreateNotAvailableError says whether NerdGraph refused the create call only because the API key
+// cannot see it: the field ("Cannot query field ...") or its input type ("Unknown type ...").
+func isPlaygroundCreateNotAvailableError(err error) bool {
+	return isFieldNotReadableError(err) || (err != nil && strings.Contains(err.Error(), `Unknown type "EntityManagementAiPlayground`))
+}
+
 // getOrCreatePlaygroundEntity finds the user's playground entity, and creates it when the account has none.
-func getOrCreatePlaygroundEntity(ctx context.Context, graph playgroundGraphFunc, accountID int, userID int64) (string, error) {
-	id, err := findPlaygroundEntity(ctx, graph, accountID, userID)
+func getOrCreatePlaygroundEntity(ctx context.Context, api playgroundRunAPI, accountID int, userID int64) (string, error) {
+	id, err := findPlaygroundEntity(ctx, api, accountID, userID)
 	if err != nil || id != "" {
 		return id, err
 	}
 
-	return createPlaygroundEntity(ctx, graph, accountID, userID)
+	return api.CreatePlayground(ctx, accountID, userID)
 }
 
 // startPlaygroundRun starts the run and returns its run id.
-func startPlaygroundRun(ctx context.Context, graph playgroundGraphFunc, in playgroundRunInput, entityGUID string) (string, error) {
-	run, err := playgroundRunVariables(in, entityGUID)
+func startPlaygroundRun(ctx context.Context, api playgroundRunAPI, in playgroundRunInput, entityGUID string) (string, error) {
+	runID, err := api.StartRun(ctx, toClientRunInput(in, entityGUID))
 	if err != nil {
-		return "", err
-	}
-
-	var resp playgroundRunMutationResponse
-	if err := graph(ctx, playgroundRunMutation, map[string]interface{}{"run": run}, &resp); err != nil {
 		return "", fmt.Errorf("failed to start the run: %w", err)
 	}
 
-	runID := resp.AiPlaygroundRunPlayground.RunID
 	if runID == "" {
 		return "", errors.New("the run was accepted but no run id was returned")
 	}
