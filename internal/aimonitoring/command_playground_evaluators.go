@@ -24,8 +24,9 @@ The evaluators command lists two kinds of evaluators of the active account:
   custom   the evaluators created in the account. The id is the entity id.
 
 For every evaluator it shows the id, the name and the type. Use the id in the
-"evaluators" list of a playground run. A managed evaluator that is switched off
-in the account's evaluation config is not listed.
+"evaluators" list of a playground run. Every managed evaluator of the account's
+evaluation config is listed, as in the playground page, except TOPIC_CONTROL,
+which the service drops from a run and the page hides.
 
 A managed evaluator also has a status: "available", or "coming soon" for the
 ones the playground UI greys out because their results are not wired up yet.

@@ -117,7 +117,10 @@ func (clientEvaluatorAPI) CustomEvaluators(ctx context.Context) ([]*aimonitoring
 // ---------------------------------------------------------------------------
 
 // listManagedPlaygroundEvaluators reads the managed evaluators of the account.
-// A managed evaluator that is switched off in the account's config is left out.
+//
+// Every evaluation of the account's config is listed, whatever its `enabled` flag says (and a missing flag
+// counts the same): the playground page lists them all, and the service runs a requested one without looking at
+// the flag. Only the types the page hides (playgroundSkippedEvaluators) are left out.
 func listManagedPlaygroundEvaluators(ctx context.Context, api playgroundEvaluatorAPI, accountID int) ([]playgroundEvaluator, error) {
 	guid, err := api.ManagedConfigGUID(ctx, accountID)
 	if err != nil {
@@ -145,7 +148,7 @@ func listManagedPlaygroundEvaluators(ctx context.Context, api playgroundEvaluato
 		id := strings.TrimSpace(string(e.EvaluationType))
 		key := strings.ToUpper(id)
 
-		if id == "" || seen[key] || !e.Enabled || playgroundSkippedEvaluators[key] {
+		if id == "" || seen[key] || playgroundSkippedEvaluators[key] {
 			continue
 		}
 		seen[key] = true

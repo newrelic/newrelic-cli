@@ -121,15 +121,16 @@ func TestListPlaygroundEvaluators(t *testing.T) {
 
 	assert.Equal(t, []playgroundEvaluator{
 		{"ANSWER_RELEVANCY", "Answer relevancy", "managed", "available"},
+		{"BIAS", "Bias", "managed", "available"},
 		{"PII_LEAKAGE", "PII leakage", "managed", "available"},
 		{"TOXICITY", "Toxicity", "managed", "available"},
 		{"c1", "Alpha judge", "custom", ""},
 		{"c2", "zeta judge", "custom", ""},
-	}, got, "managed first, then custom, each sorted by name; other accounts' evaluators and switched-off ones are left out")
+	}, got, "managed first, then custom, each sorted by name; other accounts' evaluators and the skipped TOPIC_CONTROL are left out")
 }
 
 func TestManagedEvaluators(t *testing.T) {
-	t.Run("a switched off evaluator is left out", func(t *testing.T) {
+	t.Run("every evaluator of the config is listed, whatever its enabled flag says", func(t *testing.T) {
 		f := defaultEvalFake()
 		got, err := listManagedPlaygroundEvaluators(context.Background(), f, 42)
 		require.NoError(t, err)
@@ -138,9 +139,9 @@ func TestManagedEvaluators(t *testing.T) {
 		for _, e := range got {
 			ids = append(ids, e.ID)
 		}
-		assert.ElementsMatch(t, []string{"TOXICITY", "ANSWER_RELEVANCY", "PII_LEAKAGE"}, ids)
-		assert.NotContains(t, ids, "TOPIC_CONTROL")
-		assert.NotContains(t, ids, "BIAS")
+		// BIAS is switched off in the config, and the playground page lists it anyway; the service runs it when asked.
+		assert.ElementsMatch(t, []string{"TOXICITY", "ANSWER_RELEVANCY", "PII_LEAKAGE", "BIAS"}, ids)
+		assert.NotContains(t, ids, "TOPIC_CONTROL", "only the types the page hides are left out")
 	})
 
 	t.Run("a skipped evaluator is left out even when it is switched on", func(t *testing.T) {

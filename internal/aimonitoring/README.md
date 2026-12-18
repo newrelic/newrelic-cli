@@ -385,7 +385,7 @@ Lists the evaluators of the active account: the built-in (**managed**) ones and 
 newrelic aimonitoring playground evaluators
 ```
 
-- **Managed:** read from the account's `AI_EVALUATION_CONFIG` entity. The id is the evaluator type (`TOXICITY`) and the name is its label (`Toxicity`). A managed evaluator that is switched off in that config (for example `TOPIC_CONTROL`) is not listed.
+- **Managed:** read from the account's `AI_EVALUATION_CONFIG` entity. The id is the evaluator type (`TOXICITY`) and the name is its label (`Toxicity`). Every evaluation of that config is listed, whatever its `enabled` flag says, as in the playground page (the service runs a requested one without checking the flag). `TOPIC_CONTROL` is never listed: the service drops it from a run and the page hides it.
 - **Custom:** the `CUSTOM_EVALUATION` entities that belong to the account. The id is the entity id and the name is the one given to the evaluator.
 - **Status (managed only):** `available`, or `coming soon` for `FAITHFULNESS` and `CONTEXTUAL_RELEVANCY`. The account config enables them, but the playground UI greys them out because their results are not wired up yet. They are still listed. The list is a copy of the UI's (`DISABLED_MANAGED_EVALUATOR_TYPES`), so it has to follow the UI.
 - **Order:** managed evaluators first, then custom ones, each sorted by name.
