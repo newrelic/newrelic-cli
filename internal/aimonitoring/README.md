@@ -388,6 +388,7 @@ newrelic aimonitoring playground evaluators
 - **Managed:** read from the account's `AI_EVALUATION_CONFIG` entity. The id is the evaluator type (`TOXICITY`) and the name is its label (`Toxicity`). Every evaluation of that config is listed, whatever its `enabled` flag says, as in the playground page (the service runs a requested one without checking the flag). `TOPIC_CONTROL` is never listed: the service drops it from a run and the page hides it.
 - **Custom:** the `CUSTOM_EVALUATION` entities that belong to the account. The id is the entity id and the name is the one given to the evaluator.
 - **Status (managed only):** `available`, or `coming soon` for `FAITHFULNESS` and `CONTEXTUAL_RELEVANCY`. The account config enables them, but the playground UI greys them out because their results are not wired up yet. They are still listed. The list is a copy of the UI's (`DISABLED_MANAGED_EVALUATOR_TYPES`), so it has to follow the UI.
+- **Status of a custom evaluator:** `deprecated` when the model it judges with is no longer in the account's model list, as the UI greys it out; an evaluator whose setup is not finished is left out. This needs the evaluator's model fields and the model list, which a user API key cannot read yet, so until then no custom evaluator is marked or left out. Deprecated ones are not offered by `run` and a run file that names one is refused.
 - **Order:** managed evaluators first, then custom ones, each sorted by name.
 - **Drafts:** a custom evaluator that is still being set up cannot be told apart from a finished one with an API key (`lastCompletedStep` is hidden), so it is listed too, and it has no `status`.
 - **Score polarity** (whether a high score is good or bad) is not shown. It is hidden for custom evaluators, and the playground uses it only to colour and rank scores.
@@ -422,6 +423,84 @@ newrelic aimonitoring model-provider list --accountId 123
   }
 ]
 ```
+
+### `aimonitoring playground run` - Start a playground run
+
+> **Needs access that customer API keys do not have yet.** Starting a run and creating the playground entity are not confirmed to work with a User API key. The run and the search for your playground go through newrelic-client-go. Creating the playground (only needed when your account has none) is not in the schema a User API key sees, so when it is refused the command says to open the AI Monitoring playground in the New Relic UI once, which creates it, and to run again. The command is written but not yet tested against a live account with a real run; `--dry-run` works today.
+
+Without `--file` the command asks for everything in the terminal, one question at a time, and prints the run id when the run has started:
+
+1. **Variant name.** The default is `Variant A`, then `Variant B`. The same rules as the playground UI apply: required, up to 100 characters, none of `@ # $ % / \ ? , "`, no duplicates.
+2. **Model provider**, from the providers saved in the account, then the **model** of that provider. If the API key cannot read the provider type or the model list yet, the models you used with that provider in your recent runs are offered, and you can always type a model id.
+3. **Model settings**, like the UI's parameter fields. Models have different settings, so each one is read from the selected model: for every setting you see its name, description, **default** and the **range** it accepts, and choose to keep the default or edit it. A typed value is checked against the setting's own range, allowed values or type. "Use all the defaults" skips the questions. If the API key cannot read the model's settings yet, the values known from your earlier runs with that model are shown and can be kept or edited, but their ranges cannot be checked. When none are known, no settings are made up and the provider's own defaults apply, unless you add settings by name.
+4. **System prompt** (optional) and **user prompt**, typed on one line and finished with Enter. To put a value into a prompt, write it as `{{name}}`, with two curly brackets on each side (for example `{{customer_message}}`); with a dataset, the name is one of its columns. A single pair, `{name}`, is plain text and is not filled in, and the questions say so when they see one. For a long or multi-line prompt type `@editor` to write it in your editor, or `@file:PATH` to read it from a file (typing just `@file` asks for the path).
+5. **Another variant?** Each later variant asks for its own name, may reuse the model and prompts of the previous one, and goes through the model settings again. A run has up to 5 variants.
+6. **Dataset?** If yes, the datasets of the account are listed (a multi-turn dataset cannot be used in a run, so it is not offered), then the versions (newest first, the latest marked, with the record count), then the records (up to 5, shown with their expected answer). This is the same choice as the dataset picker in the playground.
+7. With a dataset, each `{{name}}` in your prompts is checked against the dataset's columns. If none matches, you can edit the prompt, choose another dataset, use the dataset anyway, or continue without a dataset. A name the dataset lacks gets these choices: use one of the columns instead (the prompt is rewritten), type one value used for every chosen row (the rows are then sent as inputs and the dataset is not referenced, as the playground page does), leave it as plain text, edit the prompt, choose another dataset, or continue without a dataset. Without a dataset, you are asked for a value of each placeholder, and **Add another input** adds more sets of values (up to 5 inputs; the prompts run once for each).
+8. **Evaluators?** If yes, choose the type: managed, custom or both. Only the chosen types are listed, and you pick any number of them. The ones the UI greys out as "coming soon", and custom ones that are deprecated, are not offered.
+9. **Your run.** The summary and the whole config are shown, and you choose: **Run it**, **Save it to a file** (`playground-run.json` by default, readable only by you, and never overwriting a file), **Edit it** (opens your editor; an edit that is not valid is not used) or **Cancel**. Saving and editing come back to the same question. Nothing starts until you choose **Run it**.
+
+Then read the answers with `playground results --run-id <runId>`.
+
+**From a JSON file.** Save a template, edit it, check it and start it:
+
+```bash
+newrelic aimonitoring playground run --json                      # saves playground-run.json
+# edit playground-run.json
+newrelic aimonitoring playground run --file playground-run.json --dry-run   # checks it, starts nothing
+newrelic aimonitoring playground run --file playground-run.json             # starts the run
+```
+
+The file names things the way a person does: a saved provider by its name, evaluators by name (or id), `params` as numbers, and the `{{placeholders}}` values under `inputs`. Before anything starts, **every problem is listed together with its place** and, for a name that is almost right, a "did you mean":
+
+```
+Error: the run config has 2 problems (playground-run.json):
+  variants[0].model.provider: provider "my-openai" not found. You have 93 providers, the closest are: "OpenAI", "OpenAi", ... Did you mean "OpenAI"?
+  evaluators[1]: evaluator "my-custom-evaluator" not found. List them with: newrelic aimonitoring playground evaluators
+```
+
+**A dataset** goes in its own file. `run --dataset-json` saves `playground-dataset.json` (an example to fill in: the dataset's entity id, the id of the version and the row positions: 1 to 5 of them), and the `datasetFile` entry of the run file names it (a relative path is read from the folder of the run file). The dataset can also be written in the run file as a `dataset` entry. A dataset gives the values of the `{{placeholders}}`, so `inputs` must be left out: when a run has both, the service uses only the inputs and ignores the dataset's rows, so the CLI refuses it. A dataset row fills the `{{variable}}` named like a column of the dataset (`{{input}}` for a text dataset); if no prompt uses one, the rows change nothing and every row runs the same prompt. The questions warn about that, and offer to go on without the dataset, as the playground page does. A problem in the dataset (an example text left in, a missing id or version, no rows, more than 5 rows, a row that is not a whole number from 0, a repeated row, a file that cannot be read) is listed with the file name, together with the problems of the run file. The dataset's entity id is not checked against the account, and neither is whether a row position exists in the version (the service rejects a position past the last row).
+
+**Rows are positions, not record ids.** The service reads each entry of `rows` as the 0-based position of the row in the version (`0` is the first row), as the playground UI's dataset picker numbers them. The records returned by `dataset records` have their own ids, which can differ from their positions. The interactive run lists rows by position (`#0`, `#1`, ...), and the same number is the `inputId` of that row in `results`.
+
+`--json` and `--dataset-json` never overwrite a file; use `--output-file` for another name. The files can hold prompts, so only the owner can read them.
+
+Instead of the JSON file above, `--file` also takes a YAML file, or the run input printed by `playground config`.
+
+**Flags:** `--file` (`-` for standard input), `--json`, `--dataset-json`, `--output-file`, `--example`, `--wait`, `--timeout` (default `3m`, only used with `--wait`), `--dry-run`.
+
+```bash
+# answer the questions
+newrelic aimonitoring playground run
+
+# from a file
+newrelic aimonitoring playground run --file run.yaml
+newrelic aimonitoring playground run --file run.yaml --wait --timeout 5m
+
+# only check, and print what would be sent
+newrelic aimonitoring playground run --dry-run
+
+# print a correct config to start from
+newrelic aimonitoring playground run --example > run.json
+```
+
+The config of a file is checked before anything is sent, and every problem is listed with its place (for example `variants[0].messages[1].role`) and a "did you mean" for names that are almost right. Limits: up to 5 variants and 5 inputs, 1 to 11 messages of up to 40,000 characters per variant, and a `user` message in every variant. Exit codes are the same as `playground results`.
+
+### `aimonitoring playground models` - List the models a run can use
+
+> **Needs access that customer API keys do not have yet.** `providerType` and `actor.aiMonitoring.modelsForProvider` are hidden from User API keys. Until then the command says so (`failed to list models: listing models isn't available for your API key yet. ...`) instead of printing NerdGraph's `Cannot query field` error, and `playground run` still works: you type the model id or pick one you used before. The command is written but not yet tested against a live account, because of that access.
+
+Lists the models of the account's model providers, with capabilities and parameters (such as temperature) and their limits. Expired models and the provider types the UI hides are left out.
+
+**Flags:** `--provider-name`, `--provider-type`.
+
+```bash
+newrelic aimonitoring playground models
+newrelic aimonitoring playground models --provider-name my-openai
+newrelic aimonitoring playground models --provider-type OPENAI
+```
+
+With only `--provider-type` the providers are not read, so entries have no `providerId`. A run's variation needs the `providerId` of the provider you saved, so use `--provider-name` or no flag to find it.
 
 ### `aimonitoring events` - Query AI Monitoring telemetry
 
@@ -479,11 +558,21 @@ internal/aimonitoring/
 ├── command_playground_history.go    # playground history command
 ├── command_playground_config.go     # playground config command
 ├── command_playground_evaluators.go  # playground evaluators command
+├── command_playground_run.go        # playground run command
+├── command_playground_models.go     # playground models command
 ├── command_model_provider_list.go   # model-provider list command
 ├── playground_results.go            # results polling, completeness rules, blob decoding
 ├── playground_history.go            # history listing, filters, variants and variable names
 ├── playground_config.go             # stored run config -> run input, output file
 ├── playground_evaluators.go         # managed and custom evaluators of the account
+├── playground_run.go                # run file checks, playground entity, run mutation
+├── playground_runconfig.go          # readable run config: checks and suggestions
+├── playground_wizard.go             # interactive run: the questions and the run/save/edit menu
+├── playground_wizard_params.go      # model settings: defaults and ranges
+├── playground_wizard_datasets.go    # dataset, version and record pickers
+├── playground_pastmodels.go         # models used with a provider in earlier runs
+├── playground_prompter.go           # terminal prompts
+├── playground_models.go             # providers and models of the account
 ├── entity_search.go                 # paginated EntityManagement entitySearch helper
 ├── command_test.go
 ├── command_events_test.go
@@ -499,6 +588,11 @@ internal/aimonitoring/
 ├── playground_results_filter_test.go
 ├── playground_history_test.go
 ├── playground_config_test.go
+├── playground_run_test.go
+├── playground_runconfig_test.go
+├── playground_wizard_test.go
+├── playground_wizard_flow_test.go
+├── playground_models_test.go
 ├── playground_evaluators_test.go
 └── command_model_provider_list_test.go
 ```
