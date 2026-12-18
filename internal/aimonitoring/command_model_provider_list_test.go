@@ -14,7 +14,7 @@ import (
 	"github.com/newrelic/newrelic-cli/internal/client"
 	"github.com/newrelic/newrelic-cli/internal/testcobra"
 	"github.com/newrelic/newrelic-client-go/v2/newrelic"
-	"github.com/newrelic/newrelic-client-go/v2/pkg/nerdgraph"
+	"github.com/newrelic/newrelic-client-go/v2/pkg/aimonitoring"
 	"github.com/newrelic/newrelic-client-go/v2/pkg/testhelpers"
 )
 
@@ -44,6 +44,7 @@ func modelProviderPage(nextCursor string, entities ...map[string]interface{}) st
 
 func modelProviderEntity(name, scopeType, scopeID string, enabled interface{}) map[string]interface{} {
 	return map[string]interface{}{
+		"__typename":  "EntityManagementAiProviderConfigEntity",
 		"id":          name + "-id",
 		"name":        name,
 		"description": nil,
@@ -70,7 +71,7 @@ func stubModelProviderPages(t *testing.T, pages ...string) *[][]byte {
 	tc := testhelpers.NewTestConfig(t, server)
 
 	original := client.NRClient
-	client.NRClient = &newrelic.NewRelic{NerdGraph: nerdgraph.New(tc)}
+	client.NRClient = &newrelic.NewRelic{AIMonitoring: aimonitoring.New(tc)}
 	t.Cleanup(func() { client.NRClient = original })
 
 	return &requests
@@ -98,6 +99,7 @@ func TestListModelProviders_ReturnsAccountProvidersFromEveryPage(t *testing.T) {
 	}, got)
 
 	require.Len(t, *requests, 2)
+	assert.Equal(t, modelProviderSearchQuery, requestVariable(t, (*requests)[0], "query"))
 	assert.Nil(t, requestVariable(t, (*requests)[0], "cursor"))
 	assert.Equal(t, "cursor-page-2", requestVariable(t, (*requests)[1], "cursor"))
 }
