@@ -51,7 +51,7 @@ func deleteDataset(datasetID string, assumeYes bool) (*aimonitoring.AimDatasetDe
 
 	result, err := client.NRClient.AIMonitoring.AimDatasetDeleteWithContext(utils.SignalCtx, aimonitoring.AimDatasetDeleteInput{DatasetId: datasetID})
 	if err != nil {
-		return nil, fmt.Errorf("failed to delete dataset: %w", err)
+		return nil, apiError("failed to delete dataset", err)
 	}
 
 	return result, nil

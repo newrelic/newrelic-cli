@@ -1,7 +1,6 @@
 package aimonitoring
 
 import (
-	"fmt"
 	"strings"
 
 	log "github.com/sirupsen/logrus"
@@ -57,7 +56,7 @@ type dataset struct {
 func searchDatasets(name string) ([]dataset, error) {
 	allDatasets, err := fetchAllEntities[*aimonitoring.EntityManagementAimDatasetEntity](datasetSearchQuery)
 	if err != nil {
-		return nil, fmt.Errorf("failed to search datasets: %w", err)
+		return nil, apiError("failed to search datasets", err)
 	}
 
 	lowerName := strings.ToLower(name)
