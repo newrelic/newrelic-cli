@@ -97,7 +97,7 @@ func handleFleetUpdateDeployment(cmd *cobra.Command, args []string, flags *FlagV
 		f.DeploymentID,
 	)
 	if err != nil {
-		return PrintError(fmt.Errorf("failed to update fleet deployment: %w", err))
+		return PrintErrorAndFail(fmt.Errorf("failed to update fleet deployment: %w", err))
 	}
 
 	// Print the updated deployment entity to stdout with status wrapper

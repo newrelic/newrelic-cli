@@ -75,7 +75,7 @@ func handleFleetDeploy(cmd *cobra.Command, args []string, flags *FlagValues) err
 		policy,
 	)
 	if err != nil {
-		return PrintError(fmt.Errorf("failed to trigger deployment: %w", err))
+		return PrintErrorAndFail(fmt.Errorf("failed to trigger deployment: %w", err))
 	}
 
 	// Display initial message with rocket emoji

@@ -88,6 +88,8 @@ func handleFleetCreate(cmd *cobra.Command, args []string, flags *FlagValues) err
 		createInput.Product = f.Product
 	}
 
+	createInput.Traits = BuildFleetTraitsInput(f.AgentControlMode, f.Products)
+
 	// Add operating system if provided (only applicable for HOST fleets)
 	// For KUBERNETESCLUSTER fleets, this should not be specified
 	// Using a pointer ensures nil is sent instead of an empty object when not set

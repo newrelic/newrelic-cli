@@ -2,6 +2,7 @@ package fleetcontrol
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -238,9 +239,6 @@ func MapManagedEntityType(typeStr string) (fleetcontrol.FleetControlManagedEntit
 // the "AgentConfig" configurationType default. PipelineControlGateway and its variants
 // (PipelineControlGatewayConfig, PipelineControlGatewayConfigMode) don't have "AgentConfig"
 // classified in their agent-type registries on the fleet-management side.
-//
-// Not reachable via --agent-type's current allowed_values (NRInfra, NRDOT, FluentBit,
-// NRPrometheusAgent) - kept as defense-in-depth in case that allow-list is ever widened.
 const fleetConfigurationForcedLegacyAgentTypePrefix = "pipelinecontrol"
 
 // fleetConfigurationForcedLegacyManagedEntityType is the one managedEntityType value that must
@@ -367,14 +365,33 @@ func MapOperatingSystemType(osStr string) (fleetcontrol.FleetControlOperatingSys
 	}
 }
 
+// BuildFleetTraitsInput builds the traits for a new fleet.
+// It returns nil when neither value is set, so the API applies its defaults.
+// The values are not checked here. The API validates them, so new products don't need a CLI release.
+func BuildFleetTraitsInput(agentControlMode string, products []string) *fleetcontrol.FleetControlFleetTraitsCreateInput {
+	if agentControlMode == "" && len(products) == 0 {
+		return nil
+	}
+
+	traits := &fleetcontrol.FleetControlFleetTraitsCreateInput{
+		AgentControlMode: fleetcontrol.FleetControlFleetAgentControlMode(strings.ToUpper(agentControlMode)),
+	}
+	for _, p := range products {
+		traits.Products = append(traits.Products, fleetcontrol.FleetControlFleetProduct(strings.ToUpper(strings.TrimSpace(p))))
+	}
+	return traits
+}
+
 // ErrorResponse represents an error response with consistent field ordering.
 // Status field comes first, followed by error message.
+// Code is the NerdGraph error class (for example AGENT_CONTROL_MODE_MISMATCH), when the API returns one.
 type ErrorResponse struct {
 	Status string `json:"status"`
 	Error  string `json:"error"`
+	Code   string `json:"code,omitempty"`
 }
 
-// PrintError outputs an error as JSON with "status" and "error" keys.
+// PrintError outputs an error as JSON with "status", "error" and, if known, "code" keys.
 // This allows errors to be parsed by consumers expecting JSON output.
 // Uses custom JSON marshaling to ensure field order: status first, then error.
 //
@@ -387,8 +404,50 @@ func PrintError(err error) error {
 	response := ErrorResponse{
 		Status: "failed",
 		Error:  err.Error(),
+		Code:   GraphQLErrorClass(err),
 	}
 	return printJSON(response)
+}
+
+// PrintErrorAndFail prints the error like PrintError, then returns it so the CLI exits with a non-zero code.
+// Use it where scripts and CI jobs must see the failure.
+func PrintErrorAndFail(err error) error {
+	if printErr := PrintError(err); printErr != nil {
+		return printErr
+	}
+	return err
+}
+
+// GraphQLErrorClass returns the first NerdGraph error class (extensions.errorClass) found in err, or "".
+//
+// newrelic-client-go returns GraphQL errors as a type from its internal package, so the CLI can't
+// use errors.As on it. The type has exported JSON fields, so we read the class by marshaling each
+// error in the chain to JSON.
+func GraphQLErrorClass(err error) string {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		data, marshalErr := json.Marshal(e)
+		if marshalErr != nil {
+			continue
+		}
+
+		var resp struct {
+			Errors []struct {
+				Extensions struct {
+					ErrorClass string `json:"errorClass"`
+				} `json:"extensions"`
+			} `json:"errors"`
+		}
+		if json.Unmarshal(data, &resp) != nil {
+			continue
+		}
+
+		for _, gqlErr := range resp.Errors {
+			if gqlErr.Extensions.ErrorClass != "" {
+				return gqlErr.Extensions.ErrorClass
+			}
+		}
+	}
+	return ""
 }
 
 // printJSON marshals and prints data as JSON with preserved field order.
@@ -421,6 +480,7 @@ type FleetResponseWrapper struct {
 	Scope             *fleetcontrol.FleetControlScopedReference `json:"scope,omitempty"`
 	Tags              []fleetcontrol.FleetControlTag            `json:"tags,omitempty"`
 	Product           []string                                  `json:"product,omitempty"`
+	Traits            *FleetTraitsOutput                        `json:"traits,omitempty"`
 	Description       string                                    `json:"description,omitempty"`
 	CreatedAt         int64                                     `json:"createdAt,omitempty"`
 	UpdatedAt         int64                                     `json:"updatedAt,omitempty"`
@@ -470,6 +530,8 @@ func PrintFleetSuccess(fleet *FleetEntityOutput) error {
 	if len(fleet.Product) > 0 {
 		response.Product = fleet.Product
 	}
+
+	response.Traits = fleet.Traits
 
 	return printJSON(response)
 }
@@ -528,6 +590,24 @@ func PrintDeleteBulkSuccess(results []FleetDeleteResponseWrapper) error {
 	return printJSON(results)
 }
 
+// FleetTraitsOutput holds the fixed properties of a fleet, set when the fleet is created.
+type FleetTraitsOutput struct {
+	AgentControlMode string   `json:"agentControlMode,omitempty"`
+	Products         []string `json:"products"`
+}
+
+// newFleetTraitsOutput returns nil when the API returned no traits at all.
+func newFleetTraitsOutput[P ~string](agentControlMode string, products []P) *FleetTraitsOutput {
+	if agentControlMode == "" && len(products) == 0 {
+		return nil
+	}
+	out := &FleetTraitsOutput{AgentControlMode: agentControlMode, Products: make([]string, len(products))}
+	for i, p := range products {
+		out.Products[i] = string(p)
+	}
+	return out
+}
+
 // FleetEntityOutput is a filtered representation of a fleet entity containing only user-relevant fields.
 // This removes verbose metadata and internal structures that aren't useful for command output.
 type FleetEntityOutput struct {
@@ -539,6 +619,7 @@ type FleetEntityOutput struct {
 	Scope             fleetcontrol.FleetControlScopedReference  `json:"scope,omitempty"`
 	Tags              []fleetcontrol.FleetControlTag            `json:"tags,omitempty"`
 	Product           []string                                  `json:"product,omitempty"`
+	Traits            *FleetTraitsOutput                        `json:"traits,omitempty"`
 	Description       string                                    `json:"description,omitempty"`
 	CreatedAt         int64                                     `json:"createdAt,omitempty"`
 	UpdatedAt         int64                                     `json:"updatedAt,omitempty"`
@@ -584,6 +665,8 @@ func FilterFleetEntity(entity fleetcontrol.FleetControlFleetEntityResult) *Fleet
 	if len(entity.Product) > 0 {
 		output.Product = entity.Product
 	}
+
+	output.Traits = newFleetTraitsOutput(string(entity.Traits.AgentControlMode), entity.Traits.Products)
 
 	// Add description if present
 	if entity.Description != "" {
@@ -657,6 +740,8 @@ func FilterFleetEntityFromEntityManagement(entity fleetcontrol.EntityManagementF
 	if len(entity.Product) > 0 {
 		output.Product = entity.Product
 	}
+
+	output.Traits = newFleetTraitsOutput(string(entity.Traits.AgentControlMode), entity.Traits.Products)
 
 	// Add description if present
 	if entity.Description != "" {

@@ -44,6 +44,7 @@ type FlagDefinition struct {
 	Required    bool             `yaml:"required"`             // Whether this flag is required
 	Default     interface{}      `yaml:"default"`              // Default value if not provided
 	Description string           `yaml:"description"`          // Help text for this flag
+	Deprecated  string           `yaml:"deprecated,omitempty"` // If set, the flag is hidden and this message is printed when it is used
 	Validation  *ValidationRules `yaml:"validation,omitempty"` // Optional validation rules
 }
 
@@ -445,6 +446,10 @@ func BuildCommand(def CommandDefinition, handler CommandHandler) *cobra.Command 
 		// Mark as required if specified in YAML
 		if flag.Required {
 			utils.LogIfError(cmd.MarkFlagRequired(flag.Name))
+		}
+
+		if flag.Deprecated != "" {
+			utils.LogIfError(cmd.Flags().MarkDeprecated(flag.Name, flag.Deprecated))
 		}
 	}
 

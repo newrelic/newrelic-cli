@@ -30,6 +30,8 @@ type CreateFlags struct {
 	ManagedEntityType string
 	Description       string
 	Product           string
+	AgentControlMode  string
+	Products          []string
 	OrganizationID    string
 	OperatingSystem   string
 	Tags              []string
@@ -42,6 +44,8 @@ func (fv *FlagValues) Create() CreateFlags {
 		ManagedEntityType: fv.GetString("managed-entity-type"),
 		Description:       fv.GetString("description"),
 		Product:           fv.GetString("product"),
+		AgentControlMode:  fv.GetString("agent-control-mode"),
+		Products:          fv.GetStringSlice("products"),
 		OrganizationID:    fv.GetString("organization-id"),
 		OperatingSystem:   fv.GetString("operating-system"),
 		Tags:              fv.GetStringSlice("tags"),

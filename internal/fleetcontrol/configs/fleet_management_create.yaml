@@ -4,6 +4,9 @@ long: |
   Create a new fleet entity to manage collections of hosts or Kubernetes clusters.
 
   A fleet allows you to organize and manage entities in rings for controlled deployments.
+
+  The agent control mode and products are fixed when the fleet is created. They can't be
+  changed later. If you leave them out, the API uses FULL_MANAGEMENT and no products.
 example: |
   # Create a fleet for managing Linux hosts (organization ID fetched automatically)
   newrelic fleetcontrol fleet create --name "Production Hosts" --managed-entity-type HOST --operating-system LINUX
@@ -16,6 +19,9 @@ example: |
 
   # Create a fleet with explicit organization ID (skips API call to fetch organization)
   newrelic fleetcontrol fleet create --name "My Fleet" --managed-entity-type HOST --operating-system LINUX --organization-id "org-123-abc"
+
+  # Create a config-only Kubernetes fleet for Pipeline Control Gateway (Agent Control runs without Flux)
+  newrelic fleetcontrol fleet create --name "PCG Config Only" --managed-entity-type KUBERNETESCLUSTER --agent-control-mode CONFIG_AGENTS_ONLY --products PIPELINE_CONTROL_GATEWAY
 flags:
   - name: name
     type: string
@@ -34,6 +40,16 @@ flags:
   - name: product
     type: string
     description: the product identifier for this fleet (optional)
+    deprecated: use --products instead
+  - name: agent-control-mode
+    type: string
+    description: "how Agent Control manages agents in this fleet: FULL_MANAGEMENT (config, installs and upgrades) or CONFIG_AGENTS_ONLY (config only, for Agent Control without Flux). CONFIG_AGENTS_ONLY needs a KUBERNETESCLUSTER fleet. Defaults to FULL_MANAGEMENT. Can't be changed after the fleet is created"
+    validation:
+      allowed_values: ["FULL_MANAGEMENT", "CONFIG_AGENTS_ONLY"]
+      case_insensitive: true
+  - name: products
+    type: stringSlice
+    description: "the products this fleet is used by or with, for example PIPELINE_CONTROL_GATEWAY (can be specified multiple times). Can't be changed after the fleet is created"
   - name: organization-id
     type: string
     description: the organization ID; if not provided, it will be fetched from the API

@@ -138,7 +138,7 @@ func handleFleetCreateDeployment(cmd *cobra.Command, args []string, flags *FlagV
 	// Call New Relic API to create the deployment
 	result, err := client.NRClient.FleetControl.FleetControlCreateFleetDeployment(createInput)
 	if err != nil {
-		return PrintError(fmt.Errorf("failed to create fleet deployment: %w", err))
+		return PrintErrorAndFail(fmt.Errorf("failed to create fleet deployment: %w", err))
 	}
 
 	// Print the created deployment entity to stdout with status wrapper

@@ -20,6 +20,9 @@ example: |
 
   # Create a legacy configuration (no configuration type) instead of the default "AgentConfig"
   newrelic fleetcontrol configuration create --name "Legacy Fleet" --agent-type "NRInfra" --managed-entity-type "HOST" --operating-system "LINUX" --configuration-file-path ./legacy-config.json --legacy-config
+
+  # Create a Pipeline Control Gateway configuration for a config-only fleet (always a legacy configuration)
+  newrelic fleetcontrol configuration create --name "PCG Config" --agent-type "PipelineControlGatewayConfigMode" --managed-entity-type "KUBERNETESCLUSTER" --configuration-file-path ./pcg-config.yaml
 flags:
   - name: name
     type: string
@@ -28,10 +31,7 @@ flags:
   - name: agent-type
     type: string
     required: true
-    description: the agent type (e.g., NRInfra, NRDOT)
-    validation:
-      allowed_values: ["NRInfra", "NRDOT", "FluentBit", "NRPrometheusAgent"]
-      case_insensitive: true
+    description: the agent type (e.g., NRInfra, NRDOT, FluentBit, NRPrometheusAgent, PipelineControlGatewayConfigMode). The API checks the value
   - name: managed-entity-type
     type: string
     required: true
