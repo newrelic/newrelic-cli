@@ -50,11 +50,8 @@ finished one with an API key, so it is listed too, without a status.
 
 func runPlaygroundEvaluators(ctx context.Context) ([]playgroundEvaluator, error) {
 	accountID := configAPI.RequireActiveProfileAccountID()
-	graph := func(ctx context.Context, query string, variables map[string]interface{}, resp interface{}) error {
-		return client.NRClient.NerdGraph.QueryWithResponseAndContext(ctx, query, variables, resp)
-	}
 
-	return listPlaygroundEvaluators(ctx, graph, accountID)
+	return listPlaygroundEvaluators(ctx, clientEvaluatorAPI{}, accountID)
 }
 
 func init() {

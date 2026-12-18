@@ -2,10 +2,9 @@ package aimonitoring
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
-	"strconv"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -67,28 +66,17 @@ newrelic aimonitoring playground history --model gpt-4o,gpt-4.1 --evaluator toxi
 	},
 }
 
-type playgroundUserResponse struct {
-	Actor struct {
-		User struct {
-			ID json.Number `json:"id"`
-		} `json:"user"`
-	} `json:"actor"`
-}
-
 func currentUserID(ctx context.Context) (int64, error) {
-	var resp playgroundUserResponse
-
-	err := client.NRClient.NerdGraph.QueryWithResponseAndContext(ctx, `query { actor { user { id } } }`, nil, &resp)
+	user, err := client.NRClient.Users.GetUserWithContext(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("failed to read the current user: %w", err)
 	}
 
-	id, err := strconv.ParseInt(resp.Actor.User.ID.String(), 10, 64)
-	if err != nil || id <= 0 {
-		return 0, fmt.Errorf("the current user id %q is not a number", resp.Actor.User.ID.String())
+	if user == nil || user.ID <= 0 {
+		return 0, errors.New("the current user has no id")
 	}
 
-	return id, nil
+	return int64(user.ID), nil
 }
 
 func runPlaygroundHistory(ctx context.Context, since string, limit int, models, evaluators []string) ([]playgroundHistoryRun, error) {

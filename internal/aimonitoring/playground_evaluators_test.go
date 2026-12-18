@@ -6,115 +6,117 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v2"
 
+	"github.com/newrelic/newrelic-client-go/v2/pkg/aimonitoring"
+
 	"github.com/newrelic/newrelic-cli/internal/testcobra"
 )
 
-// evalFake answers the three queries with canned JSON, like NerdGraph does.
+// evalFake answers the three reads of playgroundEvaluatorAPI, like New Relic does.
 type evalFake struct {
-	t *testing.T
+	guid   string
+	config *aimonitoring.EntityManagementAiEvaluationConfigEntity
+	custom []*aimonitoring.EntityManagementCustomEvaluationEntity
 
-	guidJSON    string
-	entityJSON  string
-	customPages []string // one JSON document per page
+	failOn string // "guid", "config" or "custom"
 
-	failOn string // "guid", "entity" or "custom"
-	calls  map[string]int
-	vars   []map[string]interface{}
+	calls       map[string]int
+	seenAccount int
+	seenGUID    string
 }
 
-func (f *evalFake) run(_ context.Context, query string, variables map[string]interface{}, resp interface{}) error {
+func (f *evalFake) count(kind string) {
 	if f.calls == nil {
 		f.calls = map[string]int{}
 	}
 
-	var kind, body string
-
-	switch query {
-	case playgroundManagedGuidQuery:
-		kind, body = "guid", f.guidJSON
-	case playgroundManagedEntityQuery:
-		kind, body = "entity", f.entityJSON
-	case playgroundCustomEvaluatorsQuery:
-		kind = "custom"
-		page := f.calls["custom"]
-		if page < len(f.customPages) {
-			body = f.customPages[page]
-		} else {
-			body = `{"actor":{"entityManagement":{"entitySearch":{"nextCursor":"","entities":[]}}}}`
-		}
-	default:
-		f.t.Fatalf("unexpected query: %s", query)
-	}
-
 	f.calls[kind]++
-	f.vars = append(f.vars, variables)
+}
 
-	if f.failOn == kind {
-		return errors.New(kind + " query failed")
+func (f *evalFake) ManagedConfigGUID(_ context.Context, accountID int) (string, error) {
+	f.count("guid")
+	f.seenAccount = accountID
+
+	if f.failOn == "guid" {
+		return "", errors.New("guid query failed")
 	}
 
-	return json.Unmarshal([]byte(body), resp)
+	return f.guid, nil
 }
 
-func guidJSON(guid string) string {
-	if guid == "" {
-		return `{"actor":{"entitySearch":{"results":{"entities":[]}}}}`
+func (f *evalFake) ManagedConfig(_ context.Context, guid string) (*aimonitoring.EntityManagementAiEvaluationConfigEntity, error) {
+	f.count("config")
+	f.seenGUID = guid
+
+	if f.failOn == "config" {
+		return nil, errors.New("config query failed")
 	}
 
-	return fmt.Sprintf(`{"actor":{"entitySearch":{"results":{"entities":[{"guid":%q}]}}}}`, guid)
+	return f.config, nil
 }
 
-func managedJSON(items ...string) string {
-	return `{"actor":{"entityManagement":{"entity":{"managedEvaluationsEntity":{"evaluations":[` + strings.Join(items, ",") + `]}}}}}`
-}
+func (f *evalFake) CustomEvaluators(_ context.Context) ([]*aimonitoring.EntityManagementCustomEvaluationEntity, error) {
+	f.count("custom")
 
-func managedItem(typ string, enabled interface{}) string {
-	if enabled == nil {
-		return fmt.Sprintf(`{"evaluationType":%q}`, typ)
+	if f.failOn == "custom" {
+		return nil, errors.New("custom query failed")
 	}
 
-	return fmt.Sprintf(`{"evaluationType":%q,"enabled":%v}`, typ, enabled)
+	return f.custom, nil
 }
 
-func customItem(id, name, scopeID, scopeType string) string {
-	return fmt.Sprintf(`{"id":%q,"name":%q,"scope":{"id":%q,"type":%q}}`, id, name, scopeID, scopeType)
+func managedConfig(items ...aimonitoring.EntityManagementManagedEvaluationConfig) *aimonitoring.EntityManagementAiEvaluationConfigEntity {
+	config := &aimonitoring.EntityManagementAiEvaluationConfigEntity{}
+	config.ManagedEvaluationsEntity.Evaluations = items
+
+	return config
 }
 
-func customPage(next string, items ...string) string {
-	return fmt.Sprintf(`{"actor":{"entityManagement":{"entitySearch":{"nextCursor":%q,"entities":[%s]}}}}`, next, strings.Join(items, ","))
+func managedItem(typ string, enabled bool) aimonitoring.EntityManagementManagedEvaluationConfig {
+	return aimonitoring.EntityManagementManagedEvaluationConfig{EvaluationType: aimonitoring.EntityManagementManagedEvaluationType(typ), Enabled: enabled}
 }
 
-func defaultEvalFake(t *testing.T) *evalFake {
+func customEval(id, name, scopeID string, scopeType aimonitoring.EntityManagementEntityScope) *aimonitoring.EntityManagementCustomEvaluationEntity {
+	return &aimonitoring.EntityManagementCustomEvaluationEntity{
+		ID:    id,
+		Name:  name,
+		Scope: aimonitoring.EntityManagementScopedReference{ID: scopeID, Type: scopeType},
+	}
+}
+
+var (
+	scopeAccount      = aimonitoring.EntityManagementEntityScopeTypes.ACCOUNT
+	scopeOrganization = aimonitoring.EntityManagementEntityScopeTypes.ORGANIZATION
+)
+
+func defaultEvalFake() *evalFake {
 	return &evalFake{
-		t:        t,
-		guidJSON: guidJSON("config-guid"),
-		entityJSON: managedJSON(
+		guid: "config-guid",
+		config: managedConfig(
 			managedItem("TOXICITY", true),
 			managedItem("ANSWER_RELEVANCY", true),
 			managedItem("TOPIC_CONTROL", false),
-			managedItem("PII_LEAKAGE", nil),
+			managedItem("PII_LEAKAGE", true),
+			managedItem("BIAS", false),
 		),
-		customPages: []string{customPage("",
-			customItem("c2", "zeta judge", "42", "ACCOUNT"),
-			customItem("c1", "Alpha judge", "42", "ACCOUNT"),
-			customItem("c3", "someone else's", "99", "ACCOUNT"),
-			customItem("c4", "org level", "42", "ORGANIZATION"),
-		)},
+		custom: []*aimonitoring.EntityManagementCustomEvaluationEntity{
+			customEval("c2", "zeta judge", "42", scopeAccount),
+			customEval("c1", "Alpha judge", "42", scopeAccount),
+			customEval("c3", "someone else's", "99", scopeAccount),
+			customEval("c4", "org level", "42", scopeOrganization),
+		},
 	}
 }
 
 func TestListPlaygroundEvaluators(t *testing.T) {
-	f := defaultEvalFake(t)
+	f := defaultEvalFake()
 
-	got, err := listPlaygroundEvaluators(context.Background(), f.run, 42)
+	got, err := listPlaygroundEvaluators(context.Background(), f, 42)
 	require.NoError(t, err)
 
 	assert.Equal(t, []playgroundEvaluator{
@@ -127,9 +129,9 @@ func TestListPlaygroundEvaluators(t *testing.T) {
 }
 
 func TestManagedEvaluators(t *testing.T) {
-	t.Run("a switched off evaluator is left out, an unset flag counts as on", func(t *testing.T) {
-		f := defaultEvalFake(t)
-		got, err := listManagedPlaygroundEvaluators(context.Background(), f.run, 42)
+	t.Run("a switched off evaluator is left out", func(t *testing.T) {
+		f := defaultEvalFake()
+		got, err := listManagedPlaygroundEvaluators(context.Background(), f, 42)
 		require.NoError(t, err)
 
 		ids := []string{}
@@ -138,31 +140,32 @@ func TestManagedEvaluators(t *testing.T) {
 		}
 		assert.ElementsMatch(t, []string{"TOXICITY", "ANSWER_RELEVANCY", "PII_LEAKAGE"}, ids)
 		assert.NotContains(t, ids, "TOPIC_CONTROL")
+		assert.NotContains(t, ids, "BIAS")
 	})
 
 	t.Run("a skipped evaluator is left out even when it is switched on", func(t *testing.T) {
-		f := defaultEvalFake(t)
-		f.entityJSON = managedJSON(
+		f := defaultEvalFake()
+		f.config = managedConfig(
 			managedItem("TOXICITY", true),
 			managedItem("TOPIC_CONTROL", true),
-			managedItem("topic_control", nil),
+			managedItem("topic_control", true),
 		)
 
-		got, err := listManagedPlaygroundEvaluators(context.Background(), f.run, 42)
+		got, err := listManagedPlaygroundEvaluators(context.Background(), f, 42)
 		require.NoError(t, err)
 		require.Len(t, got, 1, "the service drops TOPIC_CONTROL from a run without a word, and the UI hides it")
 		assert.Equal(t, "TOXICITY", got[0].ID)
 	})
 
 	t.Run("the same type in two cases is listed once, and a coming-soon type is recognised in any case", func(t *testing.T) {
-		f := defaultEvalFake(t)
-		f.entityJSON = managedJSON(
+		f := defaultEvalFake()
+		f.config = managedConfig(
 			managedItem("TOXICITY", true),
 			managedItem("toxicity", true),
 			managedItem("Faithfulness", true),
 		)
 
-		got, err := listManagedPlaygroundEvaluators(context.Background(), f.run, 42)
+		got, err := listManagedPlaygroundEvaluators(context.Background(), f, 42)
 		require.NoError(t, err)
 		require.Len(t, got, 2)
 
@@ -176,117 +179,99 @@ func TestManagedEvaluators(t *testing.T) {
 	})
 
 	t.Run("looks the config up by account", func(t *testing.T) {
-		f := defaultEvalFake(t)
-		_, err := listManagedPlaygroundEvaluators(context.Background(), f.run, 42)
+		f := defaultEvalFake()
+		_, err := listManagedPlaygroundEvaluators(context.Background(), f, 42)
 		require.NoError(t, err)
-		assert.Equal(t, "domain = 'NGEP' AND type = 'AI_EVALUATION_CONFIG' AND accountId = '42'", f.vars[0]["query"])
-		assert.Equal(t, "config-guid", f.vars[1]["id"])
+		assert.Equal(t, 42, f.seenAccount)
+		assert.Equal(t, "config-guid", f.seenGUID)
 	})
 
-	t.Run("no config entity: no managed evaluators, and no second query", func(t *testing.T) {
-		f := defaultEvalFake(t)
-		f.guidJSON = guidJSON("")
-		got, err := listManagedPlaygroundEvaluators(context.Background(), f.run, 42)
+	t.Run("the config is found with the classic entity search for the account", func(t *testing.T) {
+		assert.Equal(t, "domain = 'NGEP' AND type = 'AI_EVALUATION_CONFIG' AND accountId = '42'", playgroundManagedSearchQuery(42))
+	})
+
+	t.Run("no config entity: no managed evaluators, and no second read", func(t *testing.T) {
+		f := defaultEvalFake()
+		f.guid = ""
+		got, err := listManagedPlaygroundEvaluators(context.Background(), f, 42)
 		require.NoError(t, err)
 		assert.Equal(t, []playgroundEvaluator{}, got)
-		assert.Equal(t, 0, f.calls["entity"])
+		assert.Equal(t, 0, f.calls["config"])
 	})
 
 	t.Run("repeated and empty types are skipped", func(t *testing.T) {
-		f := defaultEvalFake(t)
-		f.entityJSON = managedJSON(managedItem("BIAS", true), managedItem("BIAS", true), managedItem("", true), managedItem("  ", true))
-		got, err := listManagedPlaygroundEvaluators(context.Background(), f.run, 42)
+		f := defaultEvalFake()
+		f.config = managedConfig(managedItem("BIAS", true), managedItem("BIAS", true), managedItem("", true), managedItem("  ", true))
+		got, err := listManagedPlaygroundEvaluators(context.Background(), f, 42)
 		require.NoError(t, err)
 		assert.Equal(t, []playgroundEvaluator{{"BIAS", "Bias", "managed", "available"}}, got)
 	})
 
-	t.Run("an entity without evaluations", func(t *testing.T) {
-		f := defaultEvalFake(t)
-		f.entityJSON = `{"actor":{"entityManagement":{"entity":{}}}}`
-		got, err := listManagedPlaygroundEvaluators(context.Background(), f.run, 42)
+	t.Run("a config without evaluations", func(t *testing.T) {
+		f := defaultEvalFake()
+		f.config = managedConfig()
+		got, err := listManagedPlaygroundEvaluators(context.Background(), f, 42)
+		require.NoError(t, err)
+		assert.Equal(t, []playgroundEvaluator{}, got)
+	})
+
+	t.Run("no config at all", func(t *testing.T) {
+		f := defaultEvalFake()
+		f.config = nil
+		got, err := listManagedPlaygroundEvaluators(context.Background(), f, 42)
 		require.NoError(t, err)
 		assert.Equal(t, []playgroundEvaluator{}, got)
 	})
 }
 
 func TestCustomEvaluators(t *testing.T) {
-	t.Run("pages are followed with the cursor", func(t *testing.T) {
-		f := &evalFake{t: t, customPages: []string{
-			customPage("cur-2", customItem("a", "A", "42", "ACCOUNT")),
-			customPage("cur-3", customItem("b", "B", "99", "ACCOUNT"), customItem("c", "C", "42", "ACCOUNT")),
-			customPage("", customItem("d", "D", "42", "ACCOUNT")),
+	t.Run("an entity seen twice is listed once", func(t *testing.T) {
+		f := &evalFake{custom: []*aimonitoring.EntityManagementCustomEvaluationEntity{
+			customEval("a", "A", "42", scopeAccount),
+			customEval("a", "A", "42", scopeAccount),
 		}}
-		got, err := listCustomPlaygroundEvaluators(context.Background(), f.run, 42)
-		require.NoError(t, err)
-
-		ids := []string{}
-		for _, e := range got {
-			ids = append(ids, e.ID)
-		}
-		assert.Equal(t, []string{"a", "c", "d"}, ids)
-		assert.Equal(t, 3, f.calls["custom"])
-		assert.Nil(t, f.vars[0]["cursor"], "the first page has no cursor")
-		assert.Equal(t, "cur-2", f.vars[1]["cursor"])
-		assert.Equal(t, "cur-3", f.vars[2]["cursor"])
-	})
-
-	t.Run("an entity seen on two pages is listed once", func(t *testing.T) {
-		f := &evalFake{t: t, customPages: []string{
-			customPage("next", customItem("a", "A", "42", "ACCOUNT")),
-			customPage("", customItem("a", "A", "42", "ACCOUNT")),
-		}}
-		got, err := listCustomPlaygroundEvaluators(context.Background(), f.run, 42)
+		got, err := listCustomPlaygroundEvaluators(context.Background(), f, 42)
 		require.NoError(t, err)
 		assert.Len(t, got, 1)
 	})
 
 	t.Run("only account scoped entities of this account", func(t *testing.T) {
-		f := &evalFake{t: t, customPages: []string{customPage("",
-			customItem("mine", "mine", "42", "ACCOUNT"),
-			customItem("other", "other", "420", "ACCOUNT"),
-			customItem("org", "org", "42", "ORGANIZATION"),
-			customItem("", "no id", "42", "ACCOUNT"),
-		)}}
-		got, err := listCustomPlaygroundEvaluators(context.Background(), f.run, 42)
+		f := &evalFake{custom: []*aimonitoring.EntityManagementCustomEvaluationEntity{
+			customEval("mine", "mine", "42", scopeAccount),
+			customEval("other", "other", "420", scopeAccount),
+			customEval("org", "org", "42", scopeOrganization),
+			customEval("", "no id", "42", scopeAccount),
+			nil,
+		}}
+		got, err := listCustomPlaygroundEvaluators(context.Background(), f, 42)
 		require.NoError(t, err)
 		assert.Equal(t, []playgroundEvaluator{{"mine", "mine", "custom", ""}}, got)
 	})
 
 	t.Run("no evaluators is an empty list, not null", func(t *testing.T) {
-		f := &evalFake{t: t}
-		got, err := listCustomPlaygroundEvaluators(context.Background(), f.run, 42)
+		f := &evalFake{}
+		got, err := listCustomPlaygroundEvaluators(context.Background(), f, 42)
 		require.NoError(t, err)
 		assert.Equal(t, []playgroundEvaluator{}, got)
 	})
 
 	t.Run("names are kept exactly as stored", func(t *testing.T) {
-		f := &evalFake{t: t, customPages: []string{customPage("", customItem("a", "yossi1 ", "42", "ACCOUNT"))}}
-		got, err := listCustomPlaygroundEvaluators(context.Background(), f.run, 42)
+		f := &evalFake{custom: []*aimonitoring.EntityManagementCustomEvaluationEntity{customEval("a", "yossi1 ", "42", scopeAccount)}}
+		got, err := listCustomPlaygroundEvaluators(context.Background(), f, 42)
 		require.NoError(t, err)
 		assert.Equal(t, "yossi1 ", got[0].Name)
-	})
-
-	t.Run("a cursor that never ends is cut at the page cap", func(t *testing.T) {
-		pages := make([]string, maxEntitySearchPages+5)
-		for i := range pages {
-			pages[i] = customPage("more", customItem(fmt.Sprintf("e%d", i), "x", "42", "ACCOUNT"))
-		}
-		f := &evalFake{t: t, customPages: pages}
-		got, err := listCustomPlaygroundEvaluators(context.Background(), f.run, 42)
-		require.NoError(t, err)
-		assert.Len(t, got, maxEntitySearchPages)
 	})
 }
 
 func TestEvaluatorsErrors(t *testing.T) {
 	for kind, want := range map[string]string{
 		"guid":   "failed to look up the managed evaluators config",
-		"entity": "failed to read the managed evaluators",
+		"config": "failed to read the managed evaluators",
 		"custom": "failed to read the custom evaluators",
 	} {
-		f := defaultEvalFake(t)
+		f := defaultEvalFake()
 		f.failOn = kind
-		got, err := listPlaygroundEvaluators(context.Background(), f.run, 42)
+		got, err := listPlaygroundEvaluators(context.Background(), f, 42)
 		assert.ErrorContains(t, err, want, kind)
 		assert.ErrorContains(t, err, kind+" query failed", kind)
 		assert.Nil(t, got, "no partial list is returned")
@@ -294,15 +279,15 @@ func TestEvaluatorsErrors(t *testing.T) {
 }
 
 func TestEvaluatorsComingSoon(t *testing.T) {
-	f := defaultEvalFake(t)
-	f.entityJSON = managedJSON(
+	f := defaultEvalFake()
+	f.config = managedConfig(
 		managedItem("TOXICITY", true),
 		managedItem("FAITHFULNESS", true),
 		managedItem("CONTEXTUAL_RELEVANCY", true),
 		managedItem("FAITHFULNESS_COPY", true),
 	)
 
-	got, err := listManagedPlaygroundEvaluators(context.Background(), f.run, 42)
+	got, err := listManagedPlaygroundEvaluators(context.Background(), f, 42)
 	require.NoError(t, err)
 
 	status := map[string]string{}
@@ -343,4 +328,93 @@ func TestAIMonitoringPlaygroundEvaluatorsCommand(t *testing.T) {
 	assert.Equal(t, cmdPlayground, cmdPlaygroundEvaluators.Parent())
 	testcobra.CheckCobraMetadata(t, cmdPlaygroundEvaluators)
 	assert.Equal(t, 0, cmdPlaygroundEvaluators.Flags().NFlag())
+}
+
+// ---------------------------------------------------------------------------
+// The paging of the entity search, which the custom evaluators use through the client
+// ---------------------------------------------------------------------------
+
+// searchFake answers the pages of entityManagement.entitySearch.
+type searchFake struct {
+	pages   []*aimonitoring.EntityManagementEntitySearchResult
+	err     error
+	cursors []*string
+	queries []string
+}
+
+func (s *searchFake) search(_ context.Context, cursor *string, query string) (*aimonitoring.EntityManagementEntitySearchResult, error) {
+	s.cursors = append(s.cursors, cursor)
+	s.queries = append(s.queries, query)
+
+	if s.err != nil {
+		return nil, s.err
+	}
+
+	i := len(s.cursors) - 1
+	if i >= len(s.pages) {
+		return &aimonitoring.EntityManagementEntitySearchResult{}, nil
+	}
+
+	return s.pages[i], nil
+}
+
+func searchPage(next string, entities ...aimonitoring.EntityManagementEntityInterface) *aimonitoring.EntityManagementEntitySearchResult {
+	return &aimonitoring.EntityManagementEntitySearchResult{Entities: entities, NextCursor: next}
+}
+
+func TestSearchAllEntities(t *testing.T) {
+	t.Run("pages are followed with the cursor", func(t *testing.T) {
+		s := &searchFake{pages: []*aimonitoring.EntityManagementEntitySearchResult{
+			searchPage("cur-2", customEval("a", "A", "42", scopeAccount)),
+			searchPage("cur-3", customEval("b", "B", "42", scopeAccount), customEval("c", "C", "42", scopeAccount)),
+			searchPage("", customEval("d", "D", "42", scopeAccount)),
+		}}
+
+		got, err := searchAllEntities[*aimonitoring.EntityManagementCustomEvaluationEntity](context.Background(), s.search, "type = 'CUSTOM_EVALUATION'")
+		require.NoError(t, err)
+
+		ids := []string{}
+		for _, e := range got {
+			ids = append(ids, e.ID)
+		}
+		assert.Equal(t, []string{"a", "b", "c", "d"}, ids)
+
+		require.Len(t, s.cursors, 3)
+		assert.Nil(t, s.cursors[0], "the first page has no cursor")
+		assert.Equal(t, "cur-2", *s.cursors[1])
+		assert.Equal(t, "cur-3", *s.cursors[2])
+		assert.Equal(t, []string{"type = 'CUSTOM_EVALUATION'", "type = 'CUSTOM_EVALUATION'", "type = 'CUSTOM_EVALUATION'"}, s.queries)
+	})
+
+	t.Run("only entities of the asked type are returned", func(t *testing.T) {
+		s := &searchFake{pages: []*aimonitoring.EntityManagementEntitySearchResult{
+			searchPage("", customEval("a", "A", "42", scopeAccount), &aimonitoring.EntityManagementAiProviderConfigEntity{ID: "p"}),
+		}}
+
+		got, err := searchAllEntities[*aimonitoring.EntityManagementCustomEvaluationEntity](context.Background(), s.search, "q")
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, "a", got[0].ID)
+	})
+
+	t.Run("an error stops it and no partial list is returned", func(t *testing.T) {
+		s := &searchFake{err: errors.New("boom")}
+
+		got, err := searchAllEntities[*aimonitoring.EntityManagementCustomEvaluationEntity](context.Background(), s.search, "q")
+		assert.ErrorContains(t, err, "boom")
+		assert.Nil(t, got)
+	})
+
+	t.Run("a cursor that never ends is cut at the page cap", func(t *testing.T) {
+		pages := make([]*aimonitoring.EntityManagementEntitySearchResult, maxEntitySearchPages+5)
+		for i := range pages {
+			pages[i] = searchPage("more", customEval("e", "x", "42", scopeAccount))
+		}
+		s := &searchFake{pages: pages}
+
+		got, err := searchAllEntities[*aimonitoring.EntityManagementCustomEvaluationEntity](context.Background(), s.search, "q")
+		require.NoError(t, err)
+		assert.Len(t, got, maxEntitySearchPages)
+		assert.Len(t, s.cursors, maxEntitySearchPages)
+	})
 }

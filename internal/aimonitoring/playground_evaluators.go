@@ -6,6 +6,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/newrelic/newrelic-client-go/v2/pkg/aimonitoring"
+	"github.com/newrelic/newrelic-client-go/v2/pkg/entities"
+
+	"github.com/newrelic/newrelic-cli/internal/client"
 )
 
 const (
@@ -45,76 +50,66 @@ type playgroundEvaluator struct {
 	Status string `json:"status,omitempty" yaml:"status,omitempty"`
 }
 
-// playgroundGraphFunc runs one NerdGraph query and decodes its data into resp.
-type playgroundGraphFunc func(ctx context.Context, query string, variables map[string]interface{}, resp interface{}) error
+// playgroundEvaluatorAPI is what the evaluator lists read from New Relic. The real one calls newrelic-client-go;
+// a test answers it itself.
+type playgroundEvaluatorAPI interface {
+	// ManagedConfigGUID returns the GUID of the account's AI_EVALUATION_CONFIG entity, or "" when it has none.
+	ManagedConfigGUID(ctx context.Context, accountID int) (string, error)
+	// ManagedConfig reads that entity.
+	ManagedConfig(ctx context.Context, guid string) (*aimonitoring.EntityManagementAiEvaluationConfigEntity, error)
+	// CustomEvaluators returns the custom evaluations of every account the API key can see.
+	CustomEvaluators(ctx context.Context) ([]*aimonitoring.EntityManagementCustomEvaluationEntity, error)
+}
 
-// ---------------------------------------------------------------------------
-// Queries (the ones the playground UI uses)
-// ---------------------------------------------------------------------------
+// clientEvaluatorAPI is the playgroundEvaluatorAPI that calls newrelic-client-go.
+type clientEvaluatorAPI struct{}
 
-// The account's AI_EVALUATION_CONFIG entity is found with the classic entity
-// search, which can filter by account.
-const playgroundManagedGuidQuery = `query($query: String!) { actor { entitySearch(query: $query) { results { entities { guid } } } } }`
-
-const playgroundManagedEntityQuery = `query($id: ID!) { actor { entityManagement { entity(id: $id) {
-  ... on EntityManagementAiEvaluationConfigEntity { managedEvaluationsEntity { evaluations { evaluationType enabled } } }
-} } } }`
-
-// Custom evaluators cannot be filtered by account in the query: all pages are read and filtered by scope.
-const playgroundCustomEvaluatorsQuery = `query($cursor: String) { actor { entityManagement {
-  entitySearch(query: "type = 'CUSTOM_EVALUATION'", cursor: $cursor) {
-    nextCursor
-    entities { id name ... on EntityManagementCustomEvaluationEntity { scope { id type } } }
-  }
-} } }`
-
+// The account's AI_EVALUATION_CONFIG entity is found with the classic entity search, which can filter by account.
 func playgroundManagedSearchQuery(accountID int) string {
 	return fmt.Sprintf("domain = 'NGEP' AND type = 'AI_EVALUATION_CONFIG' AND accountId = '%d'", accountID)
 }
 
-type playgroundManagedGuidResponse struct {
-	Actor struct {
-		EntitySearch struct {
-			Results struct {
-				Entities []struct {
-					GUID string `json:"guid"`
-				} `json:"entities"`
-			} `json:"results"`
-		} `json:"entitySearch"`
-	} `json:"actor"`
+// Custom evaluators cannot be filtered by account in the query: all pages are read and filtered by scope.
+const playgroundCustomEvaluatorsSearchQuery = "type = 'CUSTOM_EVALUATION'"
+
+func (clientEvaluatorAPI) ManagedConfigGUID(ctx context.Context, accountID int) (string, error) {
+	result, err := client.NRClient.Entities.GetEntitySearchByQueryWithContext(
+		ctx,
+		entities.EntitySearchOptions{},
+		playgroundManagedSearchQuery(accountID),
+		[]entities.EntitySearchSortCriteria{},
+	)
+	if err != nil {
+		return "", err
+	}
+
+	if result == nil || len(result.Results.Entities) == 0 {
+		return "", nil
+	}
+
+	return string(result.Results.Entities[0].GetGUID()), nil
 }
 
-type playgroundManagedEntityResponse struct {
-	Actor struct {
-		EntityManagement struct {
-			Entity struct {
-				ManagedEvaluationsEntity struct {
-					Evaluations []struct {
-						EvaluationType string `json:"evaluationType"`
-						Enabled        *bool  `json:"enabled"`
-					} `json:"evaluations"`
-				} `json:"managedEvaluationsEntity"`
-			} `json:"entity"`
-		} `json:"entityManagement"`
-	} `json:"actor"`
+func (clientEvaluatorAPI) ManagedConfig(ctx context.Context, guid string) (*aimonitoring.EntityManagementAiEvaluationConfigEntity, error) {
+	entity, err := client.NRClient.AIMonitoring.GetEntityWithContext(ctx, guid)
+	if err != nil {
+		return nil, err
+	}
+
+	if entity == nil || *entity == nil {
+		return nil, nil
+	}
+
+	config, ok := (*entity).(*aimonitoring.EntityManagementAiEvaluationConfigEntity)
+	if !ok {
+		return nil, fmt.Errorf("entity %s is not an evaluation config (it is a %T)", guid, *entity)
+	}
+
+	return config, nil
 }
 
-type playgroundCustomEvaluatorsResponse struct {
-	Actor struct {
-		EntityManagement struct {
-			EntitySearch struct {
-				NextCursor string `json:"nextCursor"`
-				Entities   []struct {
-					ID    string `json:"id"`
-					Name  string `json:"name"`
-					Scope struct {
-						ID   string `json:"id"`
-						Type string `json:"type"`
-					} `json:"scope"`
-				} `json:"entities"`
-			} `json:"entitySearch"`
-		} `json:"entityManagement"`
-	} `json:"actor"`
+func (clientEvaluatorAPI) CustomEvaluators(ctx context.Context) ([]*aimonitoring.EntityManagementCustomEvaluationEntity, error) {
+	return searchAllEntities[*aimonitoring.EntityManagementCustomEvaluationEntity](ctx, clientEntitySearch, playgroundCustomEvaluatorsSearchQuery)
 }
 
 // ---------------------------------------------------------------------------
@@ -123,34 +118,34 @@ type playgroundCustomEvaluatorsResponse struct {
 
 // listManagedPlaygroundEvaluators reads the managed evaluators of the account.
 // A managed evaluator that is switched off in the account's config is left out.
-func listManagedPlaygroundEvaluators(ctx context.Context, graph playgroundGraphFunc, accountID int) ([]playgroundEvaluator, error) {
-	var guids playgroundManagedGuidResponse
-
-	err := graph(ctx, playgroundManagedGuidQuery, map[string]interface{}{"query": playgroundManagedSearchQuery(accountID)}, &guids)
+func listManagedPlaygroundEvaluators(ctx context.Context, api playgroundEvaluatorAPI, accountID int) ([]playgroundEvaluator, error) {
+	guid, err := api.ManagedConfigGUID(ctx, accountID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up the managed evaluators config: %w", err)
 	}
 
-	entities := guids.Actor.EntitySearch.Results.Entities
-	if len(entities) == 0 || entities[0].GUID == "" {
+	if guid == "" {
 		return []playgroundEvaluator{}, nil
 	}
 
-	var entity playgroundManagedEntityResponse
-
-	err = graph(ctx, playgroundManagedEntityQuery, map[string]interface{}{"id": entities[0].GUID}, &entity)
+	config, err := api.ManagedConfig(ctx, guid)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the managed evaluators: %w", err)
 	}
 
 	out := []playgroundEvaluator{}
+
+	if config == nil {
+		return out, nil
+	}
+
 	seen := map[string]bool{}
 
-	for _, e := range entity.Actor.EntityManagement.Entity.ManagedEvaluationsEntity.Evaluations {
-		id := strings.TrimSpace(e.EvaluationType)
+	for _, e := range config.ManagedEvaluationsEntity.Evaluations {
+		id := strings.TrimSpace(string(e.EvaluationType))
 		key := strings.ToUpper(id)
 
-		if id == "" || seen[key] || (e.Enabled != nil && !*e.Enabled) || playgroundSkippedEvaluators[key] {
+		if id == "" || seen[key] || !e.Enabled || playgroundSkippedEvaluators[key] {
 			continue
 		}
 		seen[key] = true
@@ -165,46 +160,35 @@ func listManagedPlaygroundEvaluators(ctx context.Context, graph playgroundGraphF
 }
 
 // listCustomPlaygroundEvaluators reads the custom evaluators that belong to the account.
-func listCustomPlaygroundEvaluators(ctx context.Context, graph playgroundGraphFunc, accountID int) ([]playgroundEvaluator, error) {
+func listCustomPlaygroundEvaluators(ctx context.Context, api playgroundEvaluatorAPI, accountID int) ([]playgroundEvaluator, error) {
+	all, err := api.CustomEvaluators(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the custom evaluators: %w", err)
+	}
+
 	accountScope := strconv.Itoa(accountID)
 	out := []playgroundEvaluator{}
 	seen := map[string]bool{}
 
-	var cursor interface{}
-
-	for page := 0; page < maxEntitySearchPages; page++ {
-		var resp playgroundCustomEvaluatorsResponse
-
-		if err := graph(ctx, playgroundCustomEvaluatorsQuery, map[string]interface{}{"cursor": cursor}, &resp); err != nil {
-			return nil, fmt.Errorf("failed to read the custom evaluators: %w", err)
+	for _, e := range all {
+		if e == nil || e.ID == "" || seen[e.ID] || e.Scope.Type != aimonitoring.EntityManagementEntityScopeTypes.ACCOUNT || e.Scope.ID != accountScope {
+			continue
 		}
-
-		search := resp.Actor.EntityManagement.EntitySearch
-		for _, e := range search.Entities {
-			if e.ID == "" || seen[e.ID] || e.Scope.Type != "ACCOUNT" || e.Scope.ID != accountScope {
-				continue
-			}
-			seen[e.ID] = true
-			out = append(out, playgroundEvaluator{ID: e.ID, Name: e.Name, Type: playgroundEvaluatorCustom})
-		}
-
-		if search.NextCursor == "" {
-			break
-		}
-		cursor = search.NextCursor
+		seen[e.ID] = true
+		out = append(out, playgroundEvaluator{ID: e.ID, Name: e.Name, Type: playgroundEvaluatorCustom})
 	}
 
 	return out, nil
 }
 
 // listPlaygroundEvaluators returns the managed evaluators followed by the custom ones, each sorted by name.
-func listPlaygroundEvaluators(ctx context.Context, graph playgroundGraphFunc, accountID int) ([]playgroundEvaluator, error) {
-	managed, err := listManagedPlaygroundEvaluators(ctx, graph, accountID)
+func listPlaygroundEvaluators(ctx context.Context, api playgroundEvaluatorAPI, accountID int) ([]playgroundEvaluator, error) {
+	managed, err := listManagedPlaygroundEvaluators(ctx, api, accountID)
 	if err != nil {
 		return nil, err
 	}
 
-	custom, err := listCustomPlaygroundEvaluators(ctx, graph, accountID)
+	custom, err := listCustomPlaygroundEvaluators(ctx, api, accountID)
 	if err != nil {
 		return nil, err
 	}
