@@ -426,7 +426,7 @@ newrelic aimonitoring model-provider list --accountId 123
 
 ### `aimonitoring playground run` - Start a playground run
 
-> **Needs access that customer API keys do not have yet.** Starting a run and creating the playground entity are not confirmed to work with a User API key. The run and the search for your playground go through newrelic-client-go. Creating the playground (only needed when your account has none) is not in the schema a User API key sees, so when it is refused the command says to open the AI Monitoring playground in the New Relic UI once, which creates it, and to run again. The command is written but not yet tested against a live account with a real run; `--dry-run` works today.
+> Starting a run works with a User API key and has been tested live with real runs. Creating the playground entity (only needed when your account has none) is not in the schema a User API key sees, so when it is refused the command says to open the AI Monitoring playground in the New Relic UI once, which creates it, and to run again. `--dry-run` shows the run without starting it.
 
 Without `--file` the command asks for everything in the terminal, one question at a time, and prints the run id when the run has started:
 
@@ -437,7 +437,7 @@ Without `--file` the command asks for everything in the terminal, one question a
 5. **Another variant?** Each later variant asks for its own name, may reuse the model and prompts of the previous one, and goes through the model settings again. A run has up to 5 variants.
 6. **Dataset?** If yes, the datasets of the account are listed (a multi-turn dataset cannot be used in a run, so it is not offered), then the versions (newest first, the latest marked, with the record count), then the records (up to 5, shown with their expected answer). This is the same choice as the dataset picker in the playground.
 7. With a dataset, each `{{name}}` in your prompts is checked against the dataset's columns. If none matches, you can edit the prompt, choose another dataset, use the dataset anyway, or continue without a dataset. A name the dataset lacks gets these choices: use one of the columns instead (the prompt is rewritten), type one value used for every chosen row (the rows are then sent as inputs and the dataset is not referenced, as the playground page does), leave it as plain text, edit the prompt, choose another dataset, or continue without a dataset. Without a dataset, you are asked for a value of each placeholder, and **Add another input** adds more sets of values (up to 5 inputs; the prompts run once for each).
-8. **Evaluators?** If yes, choose the type: managed, custom or both. Only the chosen types are listed, and you pick any number of them. The ones the UI greys out as "coming soon", and custom ones that are deprecated, are not offered.
+8. **Evaluators?** If yes, choose the type: managed, custom or both (one choice, so Enter always picks one). Only the chosen types are listed, and you pick any number of them with Space, then Enter. The ones the UI greys out as "coming soon", and custom ones that are deprecated, are not offered.
 9. **Your run.** The summary and the whole config are shown, and you choose: **Run it**, **Save it to a file** (`playground-run.json` by default, readable only by you, and never overwriting a file), **Edit it** (opens your editor; an edit that is not valid is not used) or **Cancel**. Saving and editing come back to the same question. Nothing starts until you choose **Run it**.
 
 Then read the answers with `playground results --run-id <runId>`.

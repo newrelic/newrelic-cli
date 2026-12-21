@@ -472,3 +472,52 @@ func TestFindPlaygroundEntityNeverReportsNotFoundWhenTheSearchRanOutOfPages(t *t
 	assert.Empty(t, id)
 	assert.Contains(t, err.Error(), "not creating another one")
 }
+
+func TestRunPlaygroundVariablesKeepsRequiredLists(t *testing.T) {
+	// A variant with no parameters (the default settings), no inputs and no evaluators.
+	in := playgroundRunInput{Variations: []playgroundRunVariation{{
+		VariationID: "variant_1", LabelName: "A", ProviderID: "p", ModelID: "gpt-4o",
+		Messages: []playgroundRunMessage{{Role: "USER", Content: "hi"}},
+	}}}
+
+	vars, err := runPlaygroundVariables(toClientRunInput(in, "GUID"))
+	require.NoError(t, err)
+
+	raw, err := json.Marshal(vars)
+	require.NoError(t, err)
+
+	var got struct {
+		Run struct {
+			Variations []map[string]interface{} `json:"variations"`
+			Evaluators []interface{}            `json:"evaluators"`
+		} `json:"run"`
+	}
+
+	require.NoError(t, json.Unmarshal(raw, &got))
+	require.Len(t, got.Run.Variations, 1)
+	require.Contains(t, string(raw), `"modelParams":[]`)
+	require.NotNil(t, got.Run.Evaluators)
+	require.Equal(t, []interface{}{}, got.Run.Variations[0]["modelParams"])
+}
+
+func TestRunPlaygroundVariablesKeepsInputValuesAndDatasetRows(t *testing.T) {
+	in := playgroundRunInput{
+		Variations: []playgroundRunVariation{{VariationID: "v", ProviderID: "p", ModelID: "m", Messages: []playgroundRunMessage{{Role: "USER", Content: "x"}}}},
+		Inputs:     []playgroundRunInputRow{{InputID: "input_1"}},
+	}
+
+	vars, err := runPlaygroundVariables(toClientRunInput(in, "GUID"))
+	require.NoError(t, err)
+
+	raw, _ := json.Marshal(vars)
+	require.Contains(t, string(raw), `"values":[]`)
+
+	in.Inputs = nil
+	in.Dataset = &playgroundRunDataset{DatasetEntityGuid: "D"}
+
+	vars, err = runPlaygroundVariables(toClientRunInput(in, "GUID"))
+	require.NoError(t, err)
+
+	raw, _ = json.Marshal(vars)
+	require.Contains(t, string(raw), `"rows":[]`)
+}

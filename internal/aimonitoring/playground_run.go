@@ -389,16 +389,78 @@ func (clientRunAPI) CreatePlayground(ctx context.Context, accountID int, userID 
 }
 
 func (clientRunAPI) StartRun(ctx context.Context, run aimonitoring.AiPlaygroundRunPlaygroundInput) (string, error) {
-	result, err := client.NRClient.AIMonitoring.AiPlaygroundRunPlaygroundWithContext(ctx, run)
+	vars, err := runPlaygroundVariables(run)
 	if err != nil {
 		return "", err
 	}
 
-	if result == nil {
-		return "", nil
+	var resp struct {
+		Result struct {
+			RunID string `json:"runId"`
+		} `json:"aiPlaygroundRunPlayground"`
 	}
 
-	return result.RunId, nil
+	if err := playgroundClientGraph(ctx, aimonitoring.AiPlaygroundRunPlaygroundMutation, vars, &resp); err != nil {
+		return "", err
+	}
+
+	return resp.Result.RunID, nil
+}
+
+// runPlaygroundVariables builds the variables of the run mutation from the client's run input.
+//
+// The service declares several lists as required and non-null ([X!]!), but the client's generated types
+// carry `omitempty` on them, so an empty list is dropped and the service answers "found null". The
+// common case is a variant with no model parameters (the default settings). The required lists are put
+// back as empty lists here instead of being left out.
+func runPlaygroundVariables(run aimonitoring.AiPlaygroundRunPlaygroundInput) (map[string]interface{}, error) {
+	raw, err := json.Marshal(run)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode the run: %w", err)
+	}
+
+	var doc map[string]interface{}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("failed to encode the run: %w", err)
+	}
+
+	ensureList(doc, "variations")
+	ensureList(doc, "evaluators")
+
+	for _, v := range listOfObjects(doc["variations"]) {
+		ensureList(v, "messages")
+		ensureList(v, "modelParams")
+	}
+
+	for _, in := range listOfObjects(doc["inputs"]) {
+		ensureList(in, "values")
+	}
+
+	if ds, ok := doc["dataset"].(map[string]interface{}); ok {
+		ensureList(ds, "rows")
+	}
+
+	return map[string]interface{}{"run": doc}, nil
+}
+
+// ensureList makes sure the key holds a list, an empty one when it was left out.
+func ensureList(obj map[string]interface{}, key string) {
+	if _, ok := obj[key].([]interface{}); !ok {
+		obj[key] = []interface{}{}
+	}
+}
+
+func listOfObjects(v interface{}) []map[string]interface{} {
+	items, _ := v.([]interface{})
+	out := make([]map[string]interface{}, 0, len(items))
+
+	for _, it := range items {
+		if m, ok := it.(map[string]interface{}); ok {
+			out = append(out, m)
+		}
+	}
+
+	return out
 }
 
 // findPlaygroundEntity returns the id of the user's playground entity in the account, or "" if there is none.
