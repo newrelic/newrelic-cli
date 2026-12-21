@@ -306,6 +306,14 @@ jobs:
           git config core.fileMode false
           echo "✅ Git identity configured."
 
+      # The Dockerfile has a RUN step, and goreleaser builds the linux/arm64
+      # image on this x86_64 runner, so arm64 binaries need QEMU emulation.
+      # SHA verified via: gh api repos/docker/setup-qemu-action/git/ref/tags/v4.4.0
+      - name: "Publish CLI: Set up QEMU (arm64 image build)"
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+        with:
+          platforms: arm64
+
       - name: "Publish CLI: Validate Build (Snapshot)"
         run: |
           set -euo pipefail
