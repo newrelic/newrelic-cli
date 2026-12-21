@@ -687,26 +687,20 @@ func (w *playgroundWizard) askEvaluators(ctx context.Context) ([]string, error) 
 		return nil, err
 	}
 
-	kinds, err := w.prompt.MultiSelect("Which type of evaluators do you want to choose from? (space to select, Enter to confirm)",
-		[]string{"Managed (built-in)", "Custom (created in this account)"}, 0, 0)
+	kind, err := w.prompt.Select("Which type of evaluators do you want to choose from?",
+		[]string{"Managed (built-in)", "Custom (created in this account)", "Both"}, 0)
 	if err != nil {
 		return nil, err
 	}
 
 	wanted := map[string]bool{}
 
-	for _, k := range kinds {
-		if k == 0 {
-			wanted[playgroundEvaluatorManaged] = true
-		} else {
-			wanted[playgroundEvaluatorCustom] = true
-		}
+	if kind == 0 || kind == 2 {
+		wanted[playgroundEvaluatorManaged] = true
 	}
 
-	if len(wanted) == 0 {
-		w.say("No evaluator type chosen: continuing without evaluators.")
-
-		return nil, nil
+	if kind == 1 || kind == 2 {
+		wanted[playgroundEvaluatorCustom] = true
 	}
 
 	all, err := listPlaygroundEvaluators(ctx, w.evaluators, w.accountID)
@@ -741,6 +735,10 @@ func (w *playgroundWizard) askEvaluators(ctx context.Context) ([]string, error) 
 	picked, err := w.prompt.MultiSelect("Evaluators (space to select, Enter to confirm)", labels, 0, 0)
 	if err != nil {
 		return nil, err
+	}
+
+	if len(picked) == 0 {
+		w.say("No evaluator selected: continuing without evaluators. (Press Space on an evaluator to select it, then Enter.)")
 	}
 
 	ids := []string{}

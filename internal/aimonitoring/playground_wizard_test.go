@@ -196,12 +196,12 @@ func newWizard(t *testing.T, g *wizardGraph, steps []step) (*playgroundWizard, *
 
 func TestWizardEvaluatorTypes(t *testing.T) {
 	cases := map[string]struct {
-		kinds   []int
+		kind    int
 		offered []string
 	}{
-		"both":    {[]int{0, 1}, []string{"Toxicity (managed)", "Billing Judge (custom)"}},
-		"managed": {[]int{0}, []string{"Toxicity"}},
-		"custom":  {[]int{1}, []string{"Billing Judge"}},
+		"both":    {2, []string{"Toxicity (managed)", "Billing Judge (custom)"}},
+		"managed": {0, []string{"Toxicity"}},
+		"custom":  {1, []string{"Billing Judge"}},
 	}
 
 	for name, tc := range cases {
@@ -210,15 +210,13 @@ func TestWizardEvaluatorTypes(t *testing.T) {
 
 			var offered []string
 
-			w.prompt = &capturePrompter{confirm: true, onMulti: func(opts []string) []int {
-				if len(opts) == 2 && strings.HasPrefix(opts[0], "Managed") {
-					return tc.kinds
-				}
+			w.prompt = &capturePrompter{confirm: true,
+				onSelect: func(string, []string) int { return tc.kind },
+				onMulti: func(opts []string) []int {
+					offered = opts
 
-				offered = opts
-
-				return []int{0}
-			}}
+					return []int{0}
+				}}
 
 			ids, err := w.askEvaluators(context.Background())
 			require.NoError(t, err)
@@ -227,14 +225,16 @@ func TestWizardEvaluatorTypes(t *testing.T) {
 		})
 	}
 
-	t.Run("no type chosen", func(t *testing.T) {
+	t.Run("pressing Enter without Space says so", func(t *testing.T) {
 		w, _, out := newWizard(t, &wizardGraph{}, nil)
-		w.prompt = &capturePrompter{confirm: true, onMulti: func([]string) []int { return nil }}
+		w.prompt = &capturePrompter{confirm: true,
+			onSelect: func(string, []string) int { return 0 },
+			onMulti:  func([]string) []int { return nil }}
 
 		ids, err := w.askEvaluators(context.Background())
 		require.NoError(t, err)
 		assert.Empty(t, ids)
-		assert.Contains(t, out.String(), "without evaluators")
+		assert.Contains(t, out.String(), "No evaluator selected")
 	})
 }
 
