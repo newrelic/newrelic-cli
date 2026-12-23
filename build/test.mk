@@ -28,6 +28,12 @@ test-unit: tools
 	@mkdir -p $(COVERAGE_DIR)
 	@$(TEST_RUNNER) -f testname --junitfile $(COVERAGE_DIR)/unit.xml -- -v -ldflags=$(LDFLAGS_UNIT) -parallel 4 -tags unit -covermode=$(COVERMODE) -coverprofile $(COVERAGE_DIR)/unit.tmp $(GO_PKGS)
 
+# Offline test that `make recipes-fetch` (build/recipes.mk) refuses to embed unverified recipes.
+# It runs against a stand-in curl, so it needs no network.
+test-recipes-fetch:
+	@echo "=== $(PROJECT_NAME) === [ test-recipes-fetch ]: checking that recipes-fetch fails closed..."
+	@./scripts/test-recipes-fetch.sh
+
 test-integration: recipes tools
 	@echo "=== $(PROJECT_NAME) === [ test-integration ]: running integration tests..."
 	@mkdir -p $(COVERAGE_DIR)
@@ -51,4 +57,4 @@ cover-report:
 cover-view: cover-report
 	@$(GO) tool cover -html=$(COVERAGE_DIR)/coverage.out
 
-.PHONY: test test-only test-unit test-integration cover-report cover-view
+.PHONY: test test-only test-unit test-recipes-fetch test-integration cover-report cover-view
