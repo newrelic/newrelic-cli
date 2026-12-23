@@ -10,8 +10,9 @@ run-name: "Release: Publish ${{ github.ref_name }}"
 # This workflow handles ALL publishing:
 #   • OIL S3 upload (recipes.zip + currentVersion.txt) — if include_oil=true
 #   • CLI build, sign, and GitHub Release
-#   • CLI S3 upload (install.sh, install.ps1, artifacts, currentVersion.txt)
-#   • Windows installer build and signing (called workflow)
+#   • CLI S3 upload (artifacts, install.sh)
+#   • Windows installer build and signing (called workflow), then its S3 upload together with
+#     install.ps1 and the CLI currentVersion.txt (the last job)
 #   • Package manager publishing — Chocolatey, Homebrew, etc. (called workflow)
 #
 # A single OIDC credential exchange at the top of job 1 provides AWS access
@@ -26,7 +27,8 @@ run-name: "Release: Publish ${{ github.ref_name }}"
 #     --if-none-match '*'`, so S3 itself refuses to replace an existing key (even when two
 #     runs race) and any refusal fails the step. The pointer files (currentVersion.txt,
 #     scripts/install.sh, scripts/install.ps1) are the only S3 keys written without it, on
-#     purpose. This job writes them after the release artifacts.
+#     purpose. This job writes install.sh after the release artifacts; the CLI currentVersion.txt
+#     is written once, by the last job (release-publish-windows.yml), after the Windows installer.
 #   • The "Guard" step stops the job before the first write when a version folder
 #     already has files.
 #   • The concurrency group below keeps two runs of one tag from overlapping.
@@ -567,11 +569,10 @@ jobs:
           fi
           echo "✅ Asset verified — uploaded ${AGE}s ago"
 
-      # The release artifacts go first and the pointer files after them: install.sh reads
-      # currentVersion.txt and then downloads from that version's folder, so the pointer must not
-      # name a version whose release artifacts are still being uploaded. The Windows installer
-      # (MSI) is uploaded by a later job, release-publish-windows.yml, which writes
-      # currentVersion.txt again after the MSI.
+      # This job does not write the CLI pointer (currentVersion.txt). install.sh and install.ps1
+      # read it and then download from that version's folder, so it must not name a version until
+      # every file those installers need is there, including the Windows installer (MSI), which a
+      # later job uploads. release-publish-windows.yml writes the pointer once, last.
       - name: "Publish CLI: Upload Release Artifacts to S3"
         run: |
           set -euo pipefail
@@ -597,26 +598,12 @@ jobs:
           fi
           echo "✅ ${uploaded} CLI release artifacts uploaded to S3 at install/newrelic-cli/${TAG}/"
 
-      - name: "Publish CLI: Write currentVersion.txt"
-        run: |
-          set -euo pipefail
-          echo "${{ steps.get-latest-tag.outputs.tag }}" > currentVersion.txt
-          echo "✅ currentVersion.txt written: ${{ steps.get-latest-tag.outputs.tag }}"
-
       - name: "Publish CLI: Upload install.sh to S3"
         run: |
           set -euo pipefail
           aws s3 cp ./scripts/install.sh \
             s3://nr-downloads-main/install/newrelic-cli/scripts/install.sh
           echo "✅ install.sh uploaded."
-
-      - name: "Publish CLI: Upload currentVersion.txt to S3"
-        run: |
-          set -euo pipefail
-          aws s3 cp currentVersion.txt \
-            s3://nr-downloads-main/install/newrelic-cli/currentVersion.txt \
-            --cache-control no-cache
-          echo "✅ CLI currentVersion.txt updated to ${{ steps.get-latest-tag.outputs.tag }}."
 
   # ── JOB 2: Windows installer ───────────────────────────────────────────────
   release-windows-installer:

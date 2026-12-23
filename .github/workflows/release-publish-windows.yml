@@ -103,6 +103,8 @@ jobs:
           fi
           echo "✅ NewRelicCLIInstaller.msi.sha256 verified on S3."
 
+      # The only write of the CLI currentVersion.txt in the release, so it must stay after the MSI
+      # and its hash: install.ps1 reads it and then downloads the MSI from that version's folder.
       - name: Create currentVersion.txt
         id: create-current-version
         run: |
