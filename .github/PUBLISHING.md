@@ -65,15 +65,22 @@ open-install-library is included, `install/open-install-library/<tag>/`). A vers
 - Every file in those folders is written with `aws s3api put-object --if-none-match '*'`, so S3 itself refuses to
   replace an existing object, even when two runs race, and the refusal fails the step.
 - The files that change on every release (`currentVersion.txt`, `scripts/install.sh`, `scripts/install.ps1`) sit
-  outside the version folders and are meant to be replaced. `release-publish.yml` writes them after the release
-  artifacts, so `install.sh` never finds a pointer to a version whose tarballs are still being uploaded. The Windows
-  installer (`NewRelicCLIInstaller.msi`) is uploaded by a later job, so until that job finishes the pointer names a
-  version whose MSI is not there yet, and it stays that way if that job fails; the later job writes
-  `currentVersion.txt` again after the MSI.
+  outside the version folders and are meant to be replaced. The CLI `currentVersion.txt` is written once, by the last
+  job (`release-publish-windows.yml`), after the Windows installer (`NewRelicCLIInstaller.msi`) and its hash are on S3,
+  so it never names a version whose folder is still being filled. Linux and macOS installs therefore see a new version
+  when the Windows jobs finish, about 1.5 minutes after the first job ends. If those jobs fail, the pointer stays on the
+  previous version. `install.sh` is written by the first job, after the release artifacts.
 
 If a release job fails after it has written anything, do not re-run it: cut a new version. Never delete the tag of a
 failed release: the next version is computed from the tags, and a deleted tag makes the next run reuse the same
 version, which the Guard refuses.
+
+The Windows jobs are a partial exception. The installer job (`release-windows-installer.yml`) never writes to S3, and
+the packaging job (`release-publish-windows.yml`) writes nothing versioned until its MSI upload. If the installer job
+fails before its "Upload Windows Installer" step (the MSI upload to the GitHub release), or the packaging job fails
+before its "Upload Windows MSI" step, use "Re-run failed jobs": nothing was published and the pointer has not moved.
+Once an MSI has been uploaded, to the GitHub release or to S3, a re-run is refused, because neither replaces an
+existing file; cut a new version.
 
 What this does not stop: the rules above are in the workflow files, and a run always executes the workflow file of its
 own commit. Re-running a run created before this change, or re-pushing an older tag, executes the older workflow, which
