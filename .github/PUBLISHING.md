@@ -68,8 +68,15 @@ open-install-library is included, `install/open-install-library/<tag>/`). A vers
   outside the version folders and are meant to be replaced. `release-publish.yml` writes them after the release
   artifacts, so `install.sh` never finds a pointer to a version whose tarballs are still being uploaded. The Windows
   installer (`NewRelicCLIInstaller.msi`) is uploaded by a later job, so until that job finishes the pointer names a
-  version whose MSI is not there yet; the later job writes `currentVersion.txt` again after the MSI.
+  version whose MSI is not there yet, and it stays that way if that job fails; the later job writes
+  `currentVersion.txt` again after the MSI.
 
 If a release job fails after it has written anything, do not re-run it: cut a new version. Never delete the tag of a
 failed release: the next version is computed from the tags, and a deleted tag makes the next run reuse the same
 version, which the Guard refuses.
+
+What this does not stop: the rules above are in the workflow files, and a run always executes the workflow file of its
+own commit. Re-running a run created before this change, or re-pushing an older tag, executes the older workflow, which
+has no Guard and writes with plain `aws s3 cp`. Only the release role's permissions and the bucket stop that.
+GitHub release assets cannot be replaced by an upload (GitHub answers 422 for an existing name), and Docker image tags
+are replaced if goreleaser runs again.

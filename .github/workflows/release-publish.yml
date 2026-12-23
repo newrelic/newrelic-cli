@@ -579,7 +579,10 @@ jobs:
           uploaded=0
           while IFS= read -r -d '' path; do
             rel="${path#dist/}"
-            # These file names, at any depth under dist/ (the selection this step has always used).
+            # The same selection as the old `--include` list: each pattern is matched against the whole
+            # path relative to dist/, and a `*` also matches a `/`. So `newrelic_*` selects
+            # `newrelic_linux_amd64_v1/newrelic`, and `sub/newrelic-cli_x.zip` is not selected.
+            # Regular files only: goreleaser's dist/ holds no symlinks.
             case "${rel}" in
               newrelic-cli_*.txt|newrelic-cli_*.sig|newrelic-cli_*.zip|newrelic-cli_*.gz|newrelic-cli_*.rpm|newrelic-cli_*.deb|newrelic_*) ;;
               *) continue ;;
