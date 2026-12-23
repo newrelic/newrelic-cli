@@ -533,7 +533,13 @@ jobs:
           # The tag annotation encodes include_oil so release-publish.yml can read
           # it without shared mutable state. See top-of-file comment for rationale.
           git tag -a "${VERSION}" -m "$(printf 'Release %s\n\ninclude_oil=%s' "${VERSION}" "${INCLUDE_OIL}")"
-          git push --no-verify origin HEAD:main --tags
+          # Push the new tag and nothing else. The preparatory commits are already on main
+          # (previous step), and `--tags` would push every tag in the local clone. A push of
+          # several refs is not all-or-nothing: if main had moved since the previous step,
+          # `HEAD:main --tags` was rejected for main (exit 1) while the tag still landed, which
+          # starts release-publish.yml, and the rollback step below then deleted that tag
+          # mid-publish. A single-ref push either lands the tag and succeeds, or lands nothing.
+          git push --no-verify origin "refs/tags/${VERSION}"
           echo ""
           echo "✅ CLI tag ${VERSION} pushed (include_oil=${INCLUDE_OIL})."
           echo "🚀 release-publish.yml will now trigger automatically."
@@ -567,8 +573,10 @@ jobs:
       # Two rollback steps:
       #   a) OIL rollback  — gated on failure + include_oil. Deletes OIL tag and
       #      GitHub Release so the workflow can be re-run cleanly. S3 is NOT
-      #      touched here — OIL S3 upload lives in release-publish.yml and is
-      #      idempotent on re-run.
+      #      touched here — the OIL S3 upload lives in release-publish.yml, and a
+      #      version folder on S3 is written once: do not re-run a publish after it
+      #      has written anything. Cut a new version instead, and do not delete the
+      #      tag of the failed one (the next version is computed from the tags).
       #   b) CLI DR guide  — always runs on failure. Prints exact revert commands
       #      for any CLI main commits (CHANGELOG) that may have been pushed before
       #      the failure, so an operator can fully abort the release if needed.
