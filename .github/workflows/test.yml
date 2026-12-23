@@ -74,6 +74,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-go-
 
+      - name: Recipes fetch fails closed
+        run: make test-recipes-fetch
+
       - name: Unit Tests
         run: make test-unit cover-report
 
