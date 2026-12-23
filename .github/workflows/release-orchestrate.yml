@@ -518,12 +518,15 @@ jobs:
           echo "✅ CHANGELOG updated and committed."
 
       - name: "Release CLI: Push Preparatory Commits"
+        id: cli_prep
         run: |
           set -euo pipefail
           git push --no-verify origin HEAD:main
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
           echo "✅ Preparatory commits pushed to CLI main."
 
       - name: "Release CLI: Push Tag"
+        id: cli_tag
         env:
           VERSION: ${{ steps.version.outputs.cli_version }}
           INCLUDE_OIL: ${{ inputs.include_oil }}
@@ -533,7 +536,12 @@ jobs:
           # The tag annotation encodes include_oil so release-publish.yml can read
           # it without shared mutable state. See top-of-file comment for rationale.
           git tag -a "${VERSION}" -m "$(printf 'Release %s\n\ninclude_oil=%s' "${VERSION}" "${INCLUDE_OIL}")"
-          git push --no-verify origin HEAD:main --tags
+          # Only the tag: the commits are already on main, and a rejected push of main must not
+          # leave a tag behind. Recorded BEFORE the push on purpose: if the push reaches GitHub and
+          # the connection then fails, the tag exists and publish is running, so once a push has
+          # been attempted the rollback steps skip and an operator checks whether the tag exists.
+          echo "attempted=true" >> "$GITHUB_OUTPUT"
+          git push --no-verify origin "refs/tags/${VERSION}"
           echo ""
           echo "✅ CLI tag ${VERSION} pushed (include_oil=${INCLUDE_OIL})."
           echo "🚀 release-publish.yml will now trigger automatically."
@@ -564,17 +572,16 @@ jobs:
           fi
 
       # ── SECTION 5: ROLLBACK ───────────────────────────────────────────────
-      # Two rollback steps:
-      #   a) OIL rollback  — gated on failure + include_oil. Deletes OIL tag and
-      #      GitHub Release so the workflow can be re-run cleanly. S3 is NOT
-      #      touched here — OIL S3 upload lives in release-publish.yml and is
-      #      idempotent on re-run.
-      #   b) CLI DR guide  — always runs on failure. Prints exact revert commands
-      #      for any CLI main commits (CHANGELOG) that may have been pushed before
-      #      the failure, so an operator can fully abort the release if needed.
+      # Two rollback steps, both skipped once the CLI tag push has been attempted (release-publish.yml
+      # may then be running, and a published version's identifier is never deleted: cut a new version).
+      #   a) OIL rollback — only if this run created the OIL draft release (the pre-flight above
+      #      guarantees no OIL tag existed before it). Deletes the OIL tag and release. S3 is not
+      #      touched here.
+      #   b) CLI rollback — only if this run pushed the CHANGELOG commit: reverts it. It never
+      #      deletes a tag.
 
       - name: "Rollback: Delete OIL Tag and Release"
-        if: failure() && inputs.include_oil == true
+        if: failure() && inputs.include_oil == true && steps.cli_tag.outputs.attempted != 'true' && steps.oil_release.outputs.release_id != ''
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           TAG: ${{ steps.version.outputs.cli_version }}
@@ -650,9 +657,8 @@ jobs:
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
       - name: "Rollback: Revert CLI Preparatory Commits"
-        if: failure()
+        if: failure() && steps.cli_prep.outputs.pushed == 'true' && steps.cli_tag.outputs.attempted != 'true'
         env:
-          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           TAG: ${{ steps.version.outputs.cli_version }}
         run: |
           set +e  # best-effort — don't mask the original failure
@@ -660,31 +666,11 @@ jobs:
           echo "⚠️  CLI rollback — reverting any preparatory commits pushed to main..."
           REVERT_FAILED=false
 
-          # 1. Delete CLI tag if it was already pushed
-          CLI_TAG_CHECK=$(curl -s -o /dev/null -w "%{http_code}" \
-            -H "Authorization: token ${GITHUB_TOKEN}" \
-            "https://api.github.com/repos/${{ github.repository }}/git/refs/tags/${TAG}")
-          if [ "$CLI_TAG_CHECK" = "200" ]; then
-            echo "🗑️  Deleting CLI tag ${TAG}..."
-            DEL_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
-              -X DELETE \
-              -H "Authorization: token ${GITHUB_TOKEN}" \
-              "https://api.github.com/repos/${{ github.repository }}/git/refs/tags/${TAG}")
-            if [ "$DEL_CODE" = "204" ]; then
-              echo "✅ CLI tag ${TAG} deleted."
-            else
-              echo "❌ Failed to delete CLI tag (HTTP ${DEL_CODE})."
-              REVERT_FAILED=true
-            fi
-          else
-            echo "ℹ️  CLI tag ${TAG} does not exist — nothing to delete."
-          fi
-
-          # 2. Revert CHANGELOG commit if it was pushed to main
+          # Revert the CHANGELOG commit if it was pushed to main (the newest one for this version)
           git fetch origin main
           CHANGELOG_SHA=$(git log origin/main --oneline | \
             grep "chore(changelog): update CHANGELOG for ${TAG}" | \
-            awk '{print $1}' || true)
+            awk '{print $1}' | head -n 1 || true)
 
           if [ -n "${CHANGELOG_SHA}" ]; then
             echo "🗑️  Reverting CHANGELOG commit ${CHANGELOG_SHA} from main..."
@@ -703,7 +689,6 @@ jobs:
           echo ""
           if [ "$REVERT_FAILED" = "true" ]; then
             echo "❌ CLI ROLLBACK INCOMPLETE — finish manually:"
-            echo "   Delete tag : gh api repos/${{ github.repository }}/git/refs/tags/${TAG} -X DELETE"
             echo "   Revert log : git revert \$(git log origin/main --oneline | grep 'CHANGELOG for ${TAG}' | awk '{print \$1}')"
             echo "               git push origin HEAD:main"
           else
