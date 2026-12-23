@@ -425,7 +425,9 @@ jobs:
           # curl does not expand URI templates — it sends the braces literally,
           # producing a malformed path like /assets?name?name=foo or /assetslabel?name=foo.
           # Strip the template suffix here so all downstream upload steps get a clean base URL.
-          RAW_URL=$(./scripts/get_latest_release_upload_url.sh)
+          # The release is looked up by the tag being published (not "latest"); a missing release or
+          # upload_url fails the step.
+          RAW_URL=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" --jq '.upload_url // error("no upload_url")')
           UPLOAD_URL="${RAW_URL%\{*}"
           echo "upload_url=${UPLOAD_URL}" >> "$GITHUB_OUTPUT"
           echo "✅ Upload URL: ${UPLOAD_URL}"
