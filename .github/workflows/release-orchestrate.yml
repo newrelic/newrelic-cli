@@ -153,6 +153,57 @@ jobs:
             docker login --username "${{ secrets.DOCKER_USERNAME }}" --password-stdin
           echo "✅ Docker credentials valid."
 
+      - name: "Pre-flight: Verify The Version Is Not Already Published On S3"
+        env:
+          VERSION: ${{ steps.version.outputs.cli_version }}
+          INCLUDE_OIL: ${{ inputs.include_oil }}
+        run: |
+          set -euo pipefail
+          # A version is published once. The next version is computed from the tags (svu), so if the
+          # tag of a version that already published files was deleted, this run would compute that
+          # same version again. release-publish.yml refuses to write into a version folder that has
+          # files, but only after the CHANGELOG commit and the tags (and, with OIL, the OIL release)
+          # exist. Ask S3 now, before anything irreversible, whether this version already has files.
+          #
+          # Two files that every release has, named the way goreleaser names them and the way
+          # install.sh asks for them (newrelic-cli_<version without v>_...), read over plain HTTPS
+          # like the other pre-flight steps. 200 means it is there. 404 and 403 both mean it is not
+          # there (S3 answers 403 for a missing key when anonymous callers may not list the
+          # bucket), so this check cannot prove absence; the Guard step in release-publish.yml
+          # stays the authority. Any other answer (5xx, timeout, redirect) stops the run: it cannot
+          # be told whether the version is free, and nothing has been changed yet.
+          NUM="${VERSION#v}"
+          BASE="https://s3.us-east-1.amazonaws.com/nr-downloads-main/install"
+          URLS=(
+            "${BASE}/newrelic-cli/${VERSION}/newrelic-cli_${NUM}_checksums.txt"
+            "${BASE}/newrelic-cli/${VERSION}/newrelic-cli_${NUM}_Linux_x86_64.tar.gz"
+          )
+          if [ "${INCLUDE_OIL}" = "true" ]; then
+            URLS+=("${BASE}/open-install-library/${VERSION}/recipes.zip")
+          fi
+          for URL in "${URLS[@]}"; do
+            # "|| true": a failed request still prints 000, which falls through to the stop below.
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' --head --connect-timeout 10 --max-time 30 --retry 2 "${URL}" || true)
+            case "${CODE}" in
+              200)
+                echo "::error::${URL} already exists, so ${VERSION} was already published."
+                echo "   A version is published once and its tag must never be deleted: the next version is"
+                echo "   computed from the tags. Ask a release owner to restore the tag of ${VERSION} on the"
+                echo "   commit that was released, then run this workflow again."
+                exit 1
+                ;;
+              403|404)
+                echo "✅ ${URL} is not there (HTTP ${CODE})."
+                ;;
+              *)
+                echo "::error::Could not tell whether ${VERSION} is already published: ${URL} answered '${CODE}'."
+                echo "   Nothing has been changed. Run this workflow again."
+                exit 1
+                ;;
+            esac
+          done
+          echo "✅ ${VERSION} has no published files on S3."
+
       - name: "Pre-flight: Verify OIL Tag Does Not Exist"
         if: inputs.include_oil == true
         env:
