@@ -23,19 +23,17 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Output latest tag
+      - name: Output the tag being published
         id: latest-tag
         run: |
-          $tag = git describe --tags $(git rev-list --tags --max-count=1)
-
-          Write-Host "Latest tag - before: $tag"
-
-          git fetch origin
-          git fetch --tags
-
-          $latestTag = git describe --tags $(git rev-list --tags --max-count=1)
-
-          Write-Host "Latest tag - after: $latestTag"
+          # The tag that triggered the caller (release-publish.yml); a called workflow sees the
+          # caller's GITHUB_REF_NAME. The newest tag in the repository is not necessarily this one.
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
+            Write-Host "::error::The tag '$tag' is not of the form vX.Y.Z, so it cannot be used as the installer version."
+            exit 1
+          }
+          Write-Host "Tag being published: $tag"
 
       - name: Add msbuild to PATH
         uses: microsoft/setup-msbuild@ede762b26a2de8d110bb5a3db4d7e0e080c0e917  # v1.3
@@ -48,9 +46,9 @@ jobs:
 
       - name: Compile installer
         run: |
-          $LATEST_VERSION = git describe --tags $(git rev-list --tags --max-count=1) | ForEach-Object { $_ -replace 'v', '' }
-          Write-Host "(Compile installer) Latest version $LATEST_VERSION"
-          msbuild .\build\package\msi\NewRelicCLIInstaller.sln -p:Version=$LATEST_VERSION
+          $VERSION = $env:GITHUB_REF_NAME -replace '^v', ''
+          Write-Host "(Compile installer) Version $VERSION"
+          msbuild .\build\package\msi\NewRelicCLIInstaller.sln -p:Version=$VERSION
 
       - name: Create PFX certificate
         id: create-pfx
@@ -90,7 +88,8 @@ jobs:
         run: |
           # Strip the RFC 6570 URI template suffix {?name,label} that GitHub returns.
           # curl sends braces literally → malformed URL → HTTP 400.
-          RAW_URL=$(./scripts/get_latest_release_upload_url.sh)
+          # The script looks up the release of the tag being published (the caller's tag), not the latest release.
+          RAW_URL=$(./scripts/get_latest_release_upload_url.sh "${GITHUB_REF_NAME}")
           UPLOAD_URL="${RAW_URL%\{*}"
           echo "upload_url=${UPLOAD_URL}" >> "$GITHUB_OUTPUT"
 
