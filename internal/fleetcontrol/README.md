@@ -966,18 +966,14 @@ Update an existing deployment's properties, including agent configurations. Note
 
 **Optional Flags:**
 - `--name` - New deployment name
-- **Either** (new syntax - supports multiple agents):
-  - `--agent` - Agent specification in format `"AgentType:Version:ConfigVersionID1,ConfigVersionID2"` (can specify multiple times for multiple agents)
-- **Or** (legacy syntax - **SINGLE agent only**):
-  - `--configuration-version-ids` - Configuration version IDs to update (comma-separated values for multiple configs on the **same** agent)
+- `--agent` - Agent specification in format `"AgentType:Version:ConfigVersionID1,ConfigVersionID2"` (can specify multiple times for multiple agents)
 - `--description` - New description
 - `--tags` - New tags (replaces existing tags)
 
 **Important Notes:**
 - Only provided fields will be updated. Omitted fields remain unchanged.
-- Must use either `--agent` OR `--configuration-version-ids`, not both
 - Using `--agent` allows you to update agent types, versions, and configuration versions
-- Using `--configuration-version-ids` (legacy) only updates configuration versions
+- `--configuration-version-ids` is no longer supported on `update`. The command rejects it before calling the API. Use `--agent` and state the agent type, version, and configuration versions. (`create` still accepts the legacy flags.)
 - Agent version `"*"` (wildcard) validation is applied during update but may be limited by API constraints.
 
 **Examples:**
@@ -993,11 +989,6 @@ newrelic fleetcontrol deployment update \
 newrelic fleetcontrol deployment update \
   --deployment-id "deployment-xyz-789" \
   --agent "NRInfra:1.71.0:version-3,version-4"
-
-# Legacy syntax: Update configuration versions only
-newrelic fleetcontrol deployment update \
-  --deployment-id "deployment-xyz-789" \
-  --configuration-version-ids "version-3,version-4"
 
 # Update deployment name
 newrelic fleetcontrol deployment update \
