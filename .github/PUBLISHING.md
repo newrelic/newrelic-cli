@@ -52,3 +52,28 @@ approval from a named reviewer before any release job proceeds.
 
 `CODEOWNERS` (`.github/CODEOWNERS`) ensures that any PR touching release-critical paths
 requires review from `@newrelic/virtuoso`.
+
+---
+
+## If a release fails part-way
+
+A release writes its files into S3 folders named after its tag (`install/newrelic-cli/<tag>/` and, when
+open-install-library is included, `install/open-install-library/<tag>/`). A version is published once:
+
+- The "Guard" step of `release-publish.yml` stops the run before its first write if either folder already has files.
+- Every file in those folders is written with `aws s3api put-object --if-none-match '*'`, so S3 refuses to replace an
+  existing object, even when two runs race, and the refusal fails the step.
+- The files that change on every release (`currentVersion.txt`, `scripts/install.sh`, `scripts/install.ps1`) sit outside
+  the version folders and are replaced on purpose. The CLI `currentVersion.txt` is written once, by `release-publish.yml`,
+  right after the S3 artifacts are uploaded and read back, and by no other step, so it never names a version whose
+  artifacts are missing. The Windows installer is uploaded by the later jobs.
+
+If a release job fails after it has written anything, do not re-run it: cut a new version. Never delete the tag of a
+failed release: the next version is computed from the tags, and a deleted tag makes the next run reuse the same version,
+which the Guard refuses.
+
+The rollback steps of `release-orchestrate.yml` do not run once the push of the CLI tag has started. If "Release CLI: Push
+Tag" fails, first check on GitHub whether the tag exists. If it does, a publish run is in progress: do not delete the tag.
+If it does not, revert the CHANGELOG commit on `main` and delete the OIL tag and release that the run created.
+
+These rules apply to releases cut from the commit that introduced them.

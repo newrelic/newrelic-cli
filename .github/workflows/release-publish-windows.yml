@@ -85,13 +85,17 @@ jobs:
       - name: Upload Windows MSI
         id: upload-windows-msi
         run: |
-          aws s3 cp NewRelicCLIInstaller.msi s3://nr-downloads-main/install/newrelic-cli/${{ steps.get-latest-tag.outputs.tag }}/NewRelicCLIInstaller.msi
+          aws s3api put-object --bucket nr-downloads-main --if-none-match '*' \
+            --key "install/newrelic-cli/${{ steps.get-latest-tag.outputs.tag }}/NewRelicCLIInstaller.msi" \
+            --body NewRelicCLIInstaller.msi > /dev/null
 
       - name: Generate and upload MSI SHA-256
         run: |
           sha256sum NewRelicCLIInstaller.msi | awk '{print $1}' > NewRelicCLIInstaller.msi.sha256
           echo "MSI SHA-256: $(cat NewRelicCLIInstaller.msi.sha256)"
-          aws s3 cp NewRelicCLIInstaller.msi.sha256 s3://nr-downloads-main/install/newrelic-cli/${{ steps.get-latest-tag.outputs.tag }}/NewRelicCLIInstaller.msi.sha256
+          aws s3api put-object --bucket nr-downloads-main --if-none-match '*' \
+            --key "install/newrelic-cli/${{ steps.get-latest-tag.outputs.tag }}/NewRelicCLIInstaller.msi.sha256" \
+            --body NewRelicCLIInstaller.msi.sha256 > /dev/null
           echo "✅ NewRelicCLIInstaller.msi.sha256 uploaded to S3."
 
       - name: Verify MSI SHA-256 on S3
@@ -101,16 +105,6 @@ jobs:
             exit 1
           fi
           echo "✅ NewRelicCLIInstaller.msi.sha256 verified on S3."
-
-      - name: Create currentVersion.txt
-        id: create-current-version
-        run: |
-          echo "${{ steps.get-latest-tag.outputs.tag }}" > currentVersion.txt
-
-      - name: Upload currentVersion.txt
-        id: upload-current-version
-        run: |
-          aws s3 cp currentVersion.txt s3://nr-downloads-main/install/newrelic-cli/currentVersion.txt --cache-control no-cache
 
       - name: Upload chocolatey package
         shell: bash
