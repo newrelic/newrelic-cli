@@ -16,13 +16,13 @@ import (
 //   - Agent configurations (type, version, and configuration versions)
 //   - Tags
 //
-// The command supports two syntaxes (mutually exclusive):
-// 1. New syntax: --agent "AgentType:Version:ConfigVersionID1,ConfigVersionID2" (supports multiple agents)
-// 2. Legacy syntax: --configuration-version-ids (updates only configuration versions, not agent type/version)
+// Agent configuration is set with --agent "AgentType:Version:ConfigVersionID1,ConfigVersionID2"
+// (repeat the flag for multiple agents). The legacy --configuration-version-ids flag is no longer
+// supported on update and is rejected before any API call.
 //
 // The command:
-// 1. Validates flag values and mutual exclusivity
-// 2. Parses agent specifications from --agent flag or legacy flags
+// 1. Rejects the legacy --configuration-version-ids flag
+// 2. Parses agent specifications from the --agent flag
 // 3. Builds update input with only provided fields
 // 4. Parses tags if provided
 // 5. Calls the New Relic API to update the deployment
@@ -38,12 +38,8 @@ func handleFleetUpdateDeployment(cmd *cobra.Command, args []string, flags *FlagV
 	// Get typed flag values - no hardcoded strings!
 	f := flags.UpdateDeployment()
 
-	// Validate mutual exclusivity between --agent and legacy flags
-	hasNewSyntax := len(f.Agent) > 0
-	hasLegacySyntax := len(f.ConfigurationVersionIDs) > 0
-
-	if hasNewSyntax && hasLegacySyntax {
-		return PrintError(fmt.Errorf("cannot use --agent with --configuration-version-ids. Use either the new --agent syntax or the legacy flag, not both"))
+	if err := validateUpdateDeploymentFlags(f); err != nil {
+		return PrintError(err)
 	}
 
 	// Build the update input for the API
@@ -59,9 +55,8 @@ func handleFleetUpdateDeployment(cmd *cobra.Command, args []string, flags *FlagV
 		updateInput.Description = f.Description
 	}
 
-	// Handle agent configuration based on which syntax is used
-	if hasNewSyntax {
-		// Parse new --agent syntax: "AgentType:Version:ConfigVersionID1,ConfigVersionID2"
+	// Parse --agent: "AgentType:Version:ConfigVersionID1,ConfigVersionID2"
+	if len(f.Agent) > 0 {
 		var agents []fleetcontrol.FleetControlAgentInput
 		for _, agentSpec := range f.Agent {
 			agent, err := ParseAgentSpec(agentSpec)
@@ -71,15 +66,6 @@ func handleFleetUpdateDeployment(cmd *cobra.Command, args []string, flags *FlagV
 			agents = append(agents, agent)
 		}
 		updateInput.Agents = agents
-	} else if hasLegacySyntax {
-		// Legacy syntax: Convert configuration version IDs only
-		var configVersionList []fleetcontrol.FleetControlConfigurationVersionListInput
-		for _, versionID := range f.ConfigurationVersionIDs {
-			configVersionList = append(configVersionList, fleetcontrol.FleetControlConfigurationVersionListInput{
-				ID: versionID,
-			})
-		}
-		updateInput.ConfigurationVersionList = configVersionList
 	}
 
 	// Parse tags if provided
@@ -102,4 +88,15 @@ func handleFleetUpdateDeployment(cmd *cobra.Command, args []string, flags *FlagV
 
 	// Print the updated deployment entity to stdout with status wrapper
 	return PrintDeploymentSuccess(result.Entity)
+}
+
+// validateUpdateDeploymentFlags rejects the legacy --configuration-version-ids flag. The flag sent
+// a top-level configurationVersionList, which the API deprecated in favor of agents[], and it
+// carried no agent type or version, so it cannot be converted to the --agent form.
+func validateUpdateDeploymentFlags(f UpdateDeploymentFlags) error {
+	if len(f.ConfigurationVersionIDs) > 0 {
+		return fmt.Errorf("--configuration-version-ids is no longer supported on 'deployment update'. " +
+			"Use --agent \"AgentType:Version:ConfigVersionID1,ConfigVersionID2\" instead (repeat the flag for multiple agents)")
+	}
+	return nil
 }
